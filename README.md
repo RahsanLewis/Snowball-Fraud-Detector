@@ -12,6 +12,11 @@ python3 -m venv .venv
 .venv/bin/jupyter lab notebooks/01_explore_dataset.ipynb
 ```
 
+Notebooks:
+
+- `notebooks/01_explore_dataset.ipynb`: exploration of the dataset.
+- `notebooks/02_baseline_xgboost.ipynb`: baseline XGBoost base model on Plaid-available features, with and without hour of day.
+
 `scripts/download_data.py` fetches the [Sparkov fraud dataset](https://www.kaggle.com/datasets/kartik2112/fraud-detection) from Kaggle into `data/raw/` (about 500 MB, ignored by git). No Kaggle login was needed when this was written; if Kaggle asks for one, save an API token under `~/.kaggle/`.
 
 Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-train-on-sparkov-dataset.md).
