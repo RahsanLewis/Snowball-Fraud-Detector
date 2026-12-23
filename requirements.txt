@@ -5,3 +5,5 @@ seaborn==0.13.2
 jupyterlab==4.7.0
 ipykernel==7.4.0
 kagglehub==1.0.4
+xgboost==3.5.0
+scikit-learn==1.10.0
