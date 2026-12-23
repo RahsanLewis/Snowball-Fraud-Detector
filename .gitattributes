@@ -1,0 +1,2 @@
+# Keep notebooks out of GitHub's language statistics, so the repository shows as Python.
+*.ipynb linguist-documentation
