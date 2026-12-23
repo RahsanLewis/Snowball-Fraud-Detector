@@ -14,3 +14,15 @@ _Avoid_: User model, habit model, personalisation
 
 **Plaid-available feature**:
 A model input that can be computed from the fields Plaid returns for a transaction. Only these may be used by the base model.
+
+**Alert**:
+A transaction whose score is at or above the threshold, shown to the user for review. An alert says a transaction was flagged, never that it is fraud.
+_Avoid_: Fraud, detection, hit
+
+**Reason**:
+A feature that pushed an alert's score towards fraud, stated as one factual sentence about the transaction. Reasons are written by code from the feature's value, not by the LLM.
+_Avoid_: Explanation, driver, SHAP value
+
+**Explanation layer**:
+The part of the system that turns an alert's top reasons into a short plain-English message, using an LLM that is given the reasons and nothing else.
+_Avoid_: LLM layer, narrator
