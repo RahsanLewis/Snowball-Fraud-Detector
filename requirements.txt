@@ -9,3 +9,6 @@ xgboost==3.5.0
 scikit-learn==1.10.0
 anthropic==2.25.0
 pytest==9.2.0
+
+# This project itself (src/fraud_detector), so notebooks, scripts and tests can import it.
+-e .

@@ -15,10 +15,13 @@ from fraud_detector.explanations import (
     contributions,
     fact_for,
     invented_figures,
+    planted_reason_test,
+    reason_frequency,
     top_reasons,
     unlisted_reasons,
     transaction_summary,
     write_alert,
+    write_alerts,
 )
 
 VALUES = {
@@ -177,3 +180,34 @@ def test_contributions_add_up_to_the_model_score():
     pushes = contributions(model, features)
     assert list(pushes.columns) == ["amount", "category", "spend_1d", "baseline"]
     np.testing.assert_allclose(pushes.sum(axis=1), model.predict(features, output_margin=True), atol=1e-4)
+
+
+def test_reason_frequency_counts_top_and_strongest_reasons():
+    amount, spend = Reason("amount", "The charge was $5.00.", 2.0), Reason("spend_1d", "You spent $9.00.", 1.0)
+    table = reason_frequency({1: [amount, spend], 2: [spend], 3: [amount], 4: []})
+    assert table.loc["amount"].tolist() == [50.0, 50.0]
+    assert table.loc["spend_1d"].tolist() == [50.0, 25.0]
+
+
+def test_planted_reasons_are_put_before_the_closing_sentence_and_checked():
+    timeline = pd.DataFrame(
+        {"amt": [977.01], "category": ["shopping_net"], "is_fraud": [1],
+         "trans_date_trans_time": [pd.Timestamp("2020-06-21 23:05")]},
+        index=[7],
+    )
+    alert_text = f"{GOOD_ALERT} Please check whether you recognise it."
+    written = write_alerts(timeline, [7], {7: REASONS}, time_known=True, model="with hour",
+                           client=FakeClient(alert_text, CLEAN_REVIEW))
+    assert written[0]["summary"] == SUMMARY and written[0]["is_fraud"] == 1
+    assert written[0]["alert"].written_by == "llm"
+
+    planted = explanations.PLANTED_REASONS[0]
+    caught = '{"not_on_the_list": [{"quote": "%s", "why": "no reason mentions a country"}]}' % planted
+    client = FakeClient(caught)
+    results = planted_reason_test(written, client)
+    assert f"It is 8.3 times your average. {planted} Please check" in client.requests[0]["messages"][0]["content"]
+    assert results.to_dict("records") == [
+        {"model": "with hour", "planted": planted, "caught": True, "statements flagged": 1}
+    ]
+    missed = planted_reason_test(written, FakeClient(CLEAN_REVIEW))
+    assert not missed["caught"].any()

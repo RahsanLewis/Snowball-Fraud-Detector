@@ -19,7 +19,16 @@ Notebooks:
 - `notebooks/03_personal_layer.ipynb`: personal layer features from each cardholder's own history, compared with the base model.
 - `notebooks/04_explanation_layer.ipynb`: explanation layer. Finds each alert's top reasons and has an LLM write a short alert from them.
 
-The explanation layer's code is in `fraud_detector/explanations.py`. Run its tests with `.venv/bin/python -m pytest`.
+The notebooks only show results. The logic is in the `fraud_detector` package under `src/`, which `requirements.txt` installs in editable mode:
+
+- `data.py`: download the dataset and load it as one timeline.
+- `features.py`: base model features, personal layer features, and the checks that no history feature sees the present or the future.
+- `training.py`: the time split and the XGBoost settings.
+- `evaluation.py`: alert threshold for a precision floor, precision, recall and PR AUC.
+- `explanations.py`: top reasons, the LLM alert, its two checks and the template fallback.
+- `plots.py`: charts shared by the notebooks.
+
+Run the tests with `.venv/bin/python -m pytest`.
 
 Notebook 04 calls the Claude API to write alerts. Sign in first, or it falls back to template alerts:
 
