@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built in `fraud_detector/explanations.py`; nothing is served yet. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built; nothing is served yet. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -35,7 +35,7 @@ Known quirks:
 - **Hour of day is treated as optional.** Plaid returns a transaction time only for some banks, so every base model result is reported both with hour and date-only.
 - **Personal layer features look only at strictly earlier transactions by the same cardholder.** They never read `is_fraud`. `cc_num` and `merchant` are used to group history, never as model inputs.
 - **Date-only personal layer features use earlier calendar days only.** Without a time of day the order of same-day transactions is unknown, so they are ignored.
-- **Every history feature is checked against a slow rebuild and a cut-off timeline** in notebook 03. Keep both checks passing when features change.
+- **Every history feature is checked against a slow rebuild and a cut-off timeline.** The checks are in `features.py`; notebook 03 runs them on the dataset and `tests/test_pipeline.py` on a small made-up timeline. Keep both passing when features change.
 - **History runs across the train and test files as one timeline.** A cardholder's past carries over; labels do not.
 - **Reasons come from SHAP values and are written as facts by code.** Only features that pushed the score towards fraud count. The LLM sees those sentences and a one-line transaction summary: no feature names, SHAP values, card numbers, merchant names or labels.
 - **Every LLM alert passes two checks before use.** Each figure in it must appear in the facts it was given (code), and each reason it gives must be one of those facts (a second LLM request that reviews the alert against the facts list). If either check fails or cannot run, the template alert built from the same facts is used. Keep `tests/test_explanations.py` passing.
@@ -44,8 +44,9 @@ Known quirks:
 - **Evaluate with precision, recall and PR AUC**, never accuracy. Report recall at a 90% precision floor, with the threshold chosen on validation, alongside the full precision-recall curve.
 - **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once.
 - **Data stays out of git.** `data/` is ignored; the download script reproduces it.
+- **Logic lives in `src/fraud_detector`, not in notebooks.** A notebook loads, calls the package and shows results; a function a second notebook would need goes in the package. Notebook 01's exploration tables and charts are the exception.
 - **Notebooks are committed with outputs** and must run end to end.
-- **Dependencies** are pinned in `requirements.txt` and installed with pip into `.venv` (Python 3.13).
+- **Dependencies** are pinned in `requirements.txt` and installed with pip into `.venv` (Python 3.13). The same file installs the package itself in editable mode (`-e .`), which is how notebooks, scripts and tests import it.
 
 ## Results so far
 
@@ -102,7 +103,13 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 ```text
 data/raw/        downloaded CSVs (ignored)
 docs/adr/        decision records
-fraud_detector/  explanations.py (reasons, alert prompt, check, template)
+src/fraud_detector/
+  data.py          download, load one file, load both as one timeline
+  features.py      base model features, personal layer features and their two checks
+  training.py      time split, Dataset, XGBoost settings
+  evaluation.py    threshold for a precision floor, result rows, fraud-only cards, ablation
+  explanations.py  reasons, alert prompt, checks, template, planted-reason test
+  plots.py         precision-recall, confusion matrix and gain charts
 notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
 scripts/         download_data.py
 tests/           run with .venv/bin/python -m pytest

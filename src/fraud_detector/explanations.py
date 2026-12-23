@@ -14,6 +14,10 @@ The pipeline has four steps, and only the third involves an LLM:
    from the same facts is used instead.
 
 Nothing that identifies the cardholder or the merchant is sent to the LLM.
+
+Below those steps are the same things done for many alerts at once (``reasons_for_alerts``,
+``reason_frequency``, ``write_alerts``) and a test of the reason check itself
+(``planted_reason_test``).
 """
 
 from __future__ import annotations
@@ -21,13 +25,17 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
 import anthropic
 import pandas as pd
 import xgboost
+
+from fraud_detector.data import TIME_COLUMN
+from fraud_detector.features import CATEGORIES
 
 MODEL = "claude-opus-5-6"
 MAX_REASONS = 4
@@ -48,6 +56,7 @@ CATEGORY_NAMES = {
     "shopping_pos": "in-store shopping",
     "travel": "travel",
 }
+assert list(CATEGORY_NAMES) == CATEGORIES
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
@@ -388,3 +397,87 @@ def write_alert(summary: str, reasons: list[Reason], client: anthropic.Anthropic
     if unlisted:
         return fallback(f"alert gave reasons that are not in the facts: {'; '.join(unlisted)}", text)
     return Alert(text, "llm", reasons)
+
+
+# --- Many alerts at once ----------------------------------------------------------------------
+
+
+def reasons_for_alerts(flagged: pd.DataFrame, pushes: pd.DataFrame, to_the_day: bool) -> dict[int, list[Reason]]:
+    """Top reasons for every flagged transaction, keyed by its row in the timeline.
+
+    ``flagged`` holds the model inputs of the flagged transactions and ``pushes`` their ``contributions``.
+    """
+    return {
+        row: top_reasons(flagged.loc[row].to_dict(), pushes.loc[row].to_dict(), to_the_day)
+        for row in flagged.index
+    }
+
+
+def reason_frequency(reasons: Mapping[int, list[Reason]]) -> pd.DataFrame:
+    """Percentage of alerts in which each feature is among the top reasons, and in which it is the strongest."""
+    among_top = Counter(reason.feature for listed in reasons.values() for reason in listed)
+    strongest = Counter(listed[0].feature for listed in reasons.values() if listed)
+    table = pd.DataFrame({"among top reasons": among_top, "strongest reason": strongest}).fillna(0)
+    return (table / len(reasons) * 100).sort_values("among top reasons", ascending=False).round(1)
+
+
+def summary_for(timeline: pd.DataFrame, row: int, time_known: bool) -> str:
+    """``transaction_summary`` of one row of the timeline."""
+    return transaction_summary(
+        timeline.at[row, "amt"], timeline.at[row, "category"], timeline.at[row, TIME_COLUMN], time_known)
+
+
+def write_alerts(
+    timeline: pd.DataFrame,
+    rows: Iterable[int],
+    reasons: Mapping[int, list[Reason]],
+    time_known: bool,
+    model: str,
+    client: anthropic.Anthropic | None = None,
+) -> list[dict]:
+    """Write a checked alert for each row. ``model`` names the fraud model that flagged them.
+
+    The model name and the fraud label are returned for the reader and never sent to the LLM.
+    """
+    written = []
+    for row in rows:
+        summary = summary_for(timeline, row, time_known)
+        alert = write_alert(summary, reasons[row], client)
+        written.append({"model": model, "row": row, "is_fraud": int(timeline.at[row, "is_fraud"]),
+                        "summary": summary, "alert": alert})
+    return written
+
+
+# --- Test the reason check with planted reasons -----------------------------------------------
+
+# The kinds of thing an LLM might add: a made-up circumstance, general fraud knowledge, a description
+# stronger than any fact, and a reason that sounds like one of the model's features.
+PLANTED_REASONS = [
+    "The merchant is in a country you have not shopped in before.",
+    "Charges like this are a common sign of a stolen card.",
+    "It was also made unusually late at night.",
+    "You have also never paid this merchant before.",
+]
+
+
+def planted_reason_test(written: list[dict], client: anthropic.Anthropic | None = None) -> pd.DataFrame:
+    """Insert one invented reason into each alert the LLM wrote and run the reason check again.
+
+    ``written`` is the output of ``write_alerts``. The sentence goes in just before the alert's
+    closing sentence. One row per alert: what was planted, whether the check caught it, and how many
+    statements it flagged in all.
+    """
+    planted_rows = []
+    for number, w in enumerate([w for w in written if w["alert"].written_by == "llm"]):
+        alert = w["alert"]
+        planted = PLANTED_REASONS[number % len(PLANTED_REASONS)]
+        if any(reason.feature in ("is_new_merchant", "merchant_count") for reason in alert.reasons):
+            planted = PLANTED_REASONS[0]  # the merchant sentence would be a listed reason here
+        body, closing = alert.text.rsplit(". ", 1)
+        try:
+            found = unlisted_reasons(f"{body}. {planted} {closing}", w["summary"], alert.reasons, client)
+        except NoUsableReply as problem:
+            found = [f"check could not run: {problem}"]
+        planted_rows.append({"model": w["model"], "planted": planted,
+                             "caught": any(planted in item for item in found), "statements flagged": len(found)})
+    return pd.DataFrame(planted_rows)

@@ -10,34 +10,9 @@ credentials, create an API token on kaggle.com and save it under ~/.kaggle/
 
 from __future__ import annotations
 
-import shutil
 import sys
-from pathlib import Path
 
-import kagglehub
-
-DATASET_HANDLE = "kartik2112/fraud-detection"
-EXPECTED_FILES = ("fraudTrain.csv", "fraudTest.csv")
-RAW_DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "raw"
-
-
-def download_dataset(destination: Path = RAW_DATA_DIR) -> list[Path]:
-    """Fetch the dataset and copy its CSV files into ``destination``."""
-    cache_dir = Path(kagglehub.dataset_download(DATASET_HANDLE))
-
-    missing = [name for name in EXPECTED_FILES if not (cache_dir / name).is_file()]
-    if missing:
-        raise FileNotFoundError(
-            f"Kaggle download at {cache_dir} is missing expected files: {missing}"
-        )
-
-    destination.mkdir(parents=True, exist_ok=True)
-    copied = []
-    for name in EXPECTED_FILES:
-        target = destination / name
-        shutil.copy2(cache_dir / name, target)
-        copied.append(target)
-    return copied
+from fraud_detector.data import RAW_DATA_DIR, download_dataset
 
 
 def main() -> int:
