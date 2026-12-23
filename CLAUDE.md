@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-Only the base model has been started. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks; nothing is served yet. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -33,6 +33,10 @@ Known quirks:
 - **The base model uses only Plaid-available features.** Currently: amount, category, payment channel, day of week, weekend flag, day of month, and optionally hour of day. Demographics, merchant names, locations and identifiers are excluded.
 - **The base model is transaction-only.** Anything that depends on a cardholder's history belongs to the personal layer.
 - **Hour of day is treated as optional.** Plaid returns a transaction time only for some banks, so every base model result is reported both with hour and date-only.
+- **Personal layer features look only at strictly earlier transactions by the same cardholder.** They never read `is_fraud`. `cc_num` and `merchant` are used to group history, never as model inputs.
+- **Date-only personal layer features use earlier calendar days only.** Without a time of day the order of same-day transactions is unknown, so they are ignored.
+- **Every history feature is checked against a slow rebuild and a cut-off timeline** in notebook 03. Keep both checks passing when features change.
+- **History runs across the train and test files as one timeline.** A cardholder's past carries over; labels do not.
 - **Evaluate with precision, recall and PR AUC**, never accuracy. Report recall at a 90% precision floor, with the threshold chosen on validation, alongside the full precision-recall curve.
 - **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once.
 - **Data stays out of git.** `data/` is ignored; the download script reproduces it.
@@ -54,6 +58,18 @@ Precision and recall are at the threshold tuned for 90% precision on validation.
 - The 90% precision floor was not met on the test file; both models landed near 85%. Fraud is rarer in the test period, which is the likely cause.
 - Amount and category carry the date-only model. Calendar features contribute about 1% of gain each.
 
+Base model plus personal layer, same settings, split and threshold rule. From `notebooks/03_personal_layer.ipynb`.
+
+| Model | PR AUC | Precision | Recall |
+|---|---|---|---|
+| Base + personal, with hour | 0.958 | 85.3% | 92.3% |
+| Base + personal, date only | 0.822 | 89.0% | 65.1% |
+
+- History about doubles date-only recall (32.6% to 65.1%). Neither model meets the 90% floor on test: date only lands at 89.0%, with hour at 85.3%.
+- Recent spend (previous day, previous 7 days, against the cardholder's usual daily spend) does most of the work. Usual-amount features mainly cut false alerts. A new merchant is a weak signal.
+- 91 of 999 cards only ever commit fraud and have no legitimate history (16 cards, 163 frauds in the test file). The personal layer catches nearly all of them, which is a simulator artefact. Excluding them, date-only recall goes from 33.1% to 62.9% at 87.8% precision.
+- The personal layer is one XGBoost model trained on base and history features together, not yet a separate layer on a saved base model.
+
 From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 and 03:59, and median fraud is $390 against $47 for legitimate transactions.
 
 ## Open questions
@@ -61,6 +77,9 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Serve two base models (with and without hour) or one that tolerates a missing hour?
 - How to keep precision stable as the fraud rate drifts.
 - The mapping from Plaid's `personal_finance_category` onto the dataset's 14 categories has not been built.
+- How to score a user with little or no history. Untested; the fraud-only cards hide it.
+- Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
+- Whether confirmed fraud should be removed from a user's history.
 - No model file is saved yet; the notebooks only measure.
 
 ## Layout
@@ -68,6 +87,6 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 ```text
 data/raw/      downloaded CSVs (ignored)
 docs/adr/      decision records
-notebooks/     01 exploration, 02 baseline model
+notebooks/     01 exploration, 02 baseline model, 03 personal layer
 scripts/       download_data.py
 ```
