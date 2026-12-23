@@ -16,6 +16,7 @@ Notebooks:
 
 - `notebooks/01_explore_dataset.ipynb`: exploration of the dataset.
 - `notebooks/02_baseline_xgboost.ipynb`: baseline XGBoost base model on Plaid-available features, with and without hour of day.
+- `notebooks/03_personal_layer.ipynb`: personal layer features from each cardholder's own history, compared with the base model.
 
 `scripts/download_data.py` fetches the [Sparkov fraud dataset](https://www.kaggle.com/datasets/kartik2112/fraud-detection) from Kaggle into `data/raw/` (about 500 MB, ignored by git). No Kaggle login was needed when this was written; if Kaggle asks for one, save an API token under `~/.kaggle/`.
 
