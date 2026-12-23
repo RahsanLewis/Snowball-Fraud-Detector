@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks; nothing is served yet. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built in `fraud_detector/explanations.py`; nothing is served yet. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -37,6 +37,10 @@ Known quirks:
 - **Date-only personal layer features use earlier calendar days only.** Without a time of day the order of same-day transactions is unknown, so they are ignored.
 - **Every history feature is checked against a slow rebuild and a cut-off timeline** in notebook 03. Keep both checks passing when features change.
 - **History runs across the train and test files as one timeline.** A cardholder's past carries over; labels do not.
+- **Reasons come from SHAP values and are written as facts by code.** Only features that pushed the score towards fraud count. The LLM sees those sentences and a one-line transaction summary: no feature names, SHAP values, card numbers, merchant names or labels.
+- **Every LLM alert passes two checks before use.** Each figure in it must appear in the facts it was given (code), and each reason it gives must be one of those facts (a second LLM request that reviews the alert against the facts list). If either check fails or cannot run, the template alert built from the same facts is used. Keep `tests/test_explanations.py` passing.
+- **The reason check is itself tested with planted reasons** in notebook 04. Keep that test when the prompts change.
+- **The explanation layer uses Claude Opus 5.6** (`claude-opus-5-6`) through the Anthropic SDK, at low effort.
 - **Evaluate with precision, recall and PR AUC**, never accuracy. Report recall at a 90% precision floor, with the threshold chosen on validation, alongside the full precision-recall curve.
 - **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once.
 - **Data stays out of git.** `data/` is ignored; the download script reproduces it.
@@ -70,6 +74,15 @@ Base model plus personal layer, same settings, split and threshold rule. From `n
 - 91 of 999 cards only ever commit fraud and have no legitimate history (16 cards, 163 frauds in the test file). The personal layer catches nearly all of them, which is a simulator artefact. Excluding them, date-only recall goes from 33.1% to 62.9% at 87.8% precision.
 - The personal layer is one XGBoost model trained on base and history features together, not yet a separate layer on a saved base model.
 
+Explanation layer, on the same test alerts (1,570 date only, 2,320 with hour). From `notebooks/04_explanation_layer.ipynb`.
+
+- SHAP contributions add up to the model's raw score for every alert.
+- The amount is among the top reasons in 97% of date-only alerts and the strongest in 60%. Recent spend against usual daily spend appears in 69%. With a time of day, the hour is a reason in 63% of alerts. A new merchant or category is almost never a top reason.
+- All 20 sampled alerts (10 per model) were written by the LLM and passed both checks; none fell back to the template. 20 is too few to give a fallback rate.
+- The reason check caught 20 of 20 planted reasons (an invented reason inserted into each passing alert) and flagged nothing else in those alerts. Subtler slips, such as one strengthened word, are untested.
+- Each alert takes two LLM requests: one to write it, one to review it.
+- When amount or category is the strongest reason, the alert can only say so ("the main reasons were the amount and that it was an in-store grocery charge"), which tells the user little.
+
 From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 and 03:59, and median fraud is $390 against $47 for legitimate transactions.
 
 ## Open questions
@@ -81,12 +94,16 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
 - No model file is saved yet; the notebooks only measure.
+- Should alerts name the merchant? It is not a model input and is not sent to the LLM today.
+- Is Opus needed for a few sentences per alert, or would a smaller model pass the check as often?
 
 ## Layout
 
 ```text
-data/raw/      downloaded CSVs (ignored)
-docs/adr/      decision records
-notebooks/     01 exploration, 02 baseline model, 03 personal layer
-scripts/       download_data.py
+data/raw/        downloaded CSVs (ignored)
+docs/adr/        decision records
+fraud_detector/  explanations.py (reasons, alert prompt, check, template)
+notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
+scripts/         download_data.py
+tests/           run with .venv/bin/python -m pytest
 ```

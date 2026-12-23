@@ -7,3 +7,5 @@ ipykernel==7.4.0
 kagglehub==1.0.4
 xgboost==3.5.0
 scikit-learn==1.10.0
+anthropic==2.25.0
+pytest==9.2.0

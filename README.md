@@ -17,6 +17,15 @@ Notebooks:
 - `notebooks/01_explore_dataset.ipynb`: exploration of the dataset.
 - `notebooks/02_baseline_xgboost.ipynb`: baseline XGBoost base model on Plaid-available features, with and without hour of day.
 - `notebooks/03_personal_layer.ipynb`: personal layer features from each cardholder's own history, compared with the base model.
+- `notebooks/04_explanation_layer.ipynb`: explanation layer. Finds each alert's top reasons and has an LLM write a short alert from them.
+
+The explanation layer's code is in `fraud_detector/explanations.py`. Run its tests with `.venv/bin/python -m pytest`.
+
+Notebook 04 calls the Claude API to write alerts. Sign in first, or it falls back to template alerts:
+
+```bash
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
 
 `scripts/download_data.py` fetches the [Sparkov fraud dataset](https://www.kaggle.com/datasets/kartik2112/fraud-detection) from Kaggle into `data/raw/` (about 500 MB, ignored by git). No Kaggle login was needed when this was written; if Kaggle asks for one, save an API token under `~/.kaggle/`.
 
