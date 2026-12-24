@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter and a saved date-only model can score a user's Plaid transactions; nothing is served yet. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small scoring API can score a user's Plaid transactions; the API runs locally only and is not deployed. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -40,6 +40,10 @@ Known quirks:
 - **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it as notebook 03 does and saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`. The script loads the saved model back and fails unless its test results equal notebook 03's; when the notebook's numbers change, update the ones in the script.
 - **Saved models stay out of git.** `models/` is ignored; the training script reproduces it.
 - **Scoring takes a user's whole Plaid history, not only the new transactions.** History features are rebuilt from it on every call.
+- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score and alert plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup.
+- **`/score` requires the secret key in `FRAUD_API_KEY`, sent in the `X-API-Key` header.** The app refuses to start if the key is unset or still the `.env.example` placeholder, or if no model is saved. `.env` stays out of git.
+- **The API never logs or saves transaction data.** Validation errors say where the problem is without repeating the value sent, and a scoring failure is logged by its exception type only. `tests/test_api.py` checks this; keep it passing.
+- **The explanation layer is not connected to the API.** `/score` returns scores and alerts, no reasons or alert text.
 - **The adapter is tested on made-up transactions only**, in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
 - **The base model is transaction-only.** Anything that depends on a cardholder's history belongs to the personal layer.
 - **Hour of day is treated as optional.** Plaid returns a transaction time only for some banks, so every base model result is reported both with hour and date-only.
@@ -109,6 +113,8 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.
 - The saved model's alerts are not yet connected to the explanation layer.
+- Where the API is deployed, and what serves HTTPS in front of it. It has one shared key, no rate limit and no per-user access control.
+- The API is stateless: the caller sends a user's full history on every request. Whether it should keep history itself is undecided.
 - Should alerts name the merchant? It is not a model input and is not sent to the LLM today.
 - Is Opus needed for a few sentences per alert, or would a smaller model pass the check as often?
 
@@ -125,6 +131,7 @@ src/fraud_detector/
   explanations.py  reasons, alert prompt, checks, template, planted-reason test
   plaid.py         Plaid adapter: category mapping, skipped transactions, timeline
   scoring.py       save and load a model with its threshold and features, score Plaid transactions
+  api.py           scoring API: POST /score, GET /health
   plots.py         precision-recall, confusion matrix and gain charts
 notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
 models/          saved models (ignored)

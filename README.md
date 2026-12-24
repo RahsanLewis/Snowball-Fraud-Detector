@@ -28,6 +28,7 @@ The notebooks only show results. The logic is in the `fraud_detector` package un
 - `explanations.py`: top reasons, the LLM alert, its two checks and the template fallback.
 - `plaid.py`: Plaid adapter. Turns Plaid transactions into the timeline the features read, and skips what is not a card purchase.
 - `scoring.py`: save and load a trained model with its alert threshold and feature list, and score Plaid transactions.
+- `api.py`: scoring API, a small FastAPI app around `score_plaid_transactions`.
 - `plots.py`: charts shared by the notebooks.
 
 Run the tests with `.venv/bin/python -m pytest`.
@@ -39,6 +40,43 @@ To save a model that can score Plaid transactions:
 ```
 
 It trains the date-only base model plus personal layer as notebook 03 does, saves the model, its alert threshold and its feature list to `models/base_personal_date_only/` (ignored by git), and fails if the saved model's test results differ from notebook 03's. `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
+
+## Scoring API
+
+A small FastAPI app that scores one user's Plaid transactions with the saved model.
+
+```bash
+.venv/bin/python scripts/train_model.py     # once, to save the model
+cp .env.example .env                        # then set FRAUD_API_KEY in .env to a long random string
+set -a && source .env && set +a
+.venv/bin/uvicorn fraud_detector.api:create_app --factory --port 8000
+```
+
+The API refuses to start if `FRAUD_API_KEY` is unset or still the placeholder, or if there is no saved model.
+
+- `GET /health` says whether the model is loaded. It needs no key.
+- `POST /score` needs the key in an `X-API-Key` header. Send one user's full list of Plaid transactions, not only the new ones: each purchase is judged against the earlier ones in the same request.
+
+```bash
+curl -s localhost:8000/score -H "X-API-Key: $FRAUD_API_KEY" -H "Content-Type: application/json" -d '{
+  "transactions": [
+    {"transaction_id": "t1", "account_id": "a1", "amount": 42.5, "date": "2026-03-01",
+     "merchant_name": "Corner Shop", "payment_channel": "in store",
+     "personal_finance_category": {"primary": "FOOD_AND_DRINK", "detailed": "FOOD_AND_DRINK_GROCERIES"}},
+    {"transaction_id": "t2", "account_id": "a1", "amount": 1800, "date": "2026-03-02",
+     "personal_finance_category": {"primary": "RENT_AND_UTILITIES", "detailed": "RENT_AND_UTILITIES_RENT"}}
+  ]
+}'
+```
+
+```json
+{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false}],
+ "skipped": [{"transaction_id": "t2", "reason": "rent"}]}
+```
+
+Each transaction needs `transaction_id`, `account_id`, `amount` and `date`. The API also reads `authorized_date`, `merchant_name`, `name`, `payment_channel`, `personal_finance_category`, `pending` and `pending_transaction_id`, and ignores every other field. A badly formed request gets a 422 that says where the problem is without repeating what was sent. A request holds at most 20,000 transactions.
+
+Transaction data is never logged or saved: it is held only while the request is answered. The API does not serve HTTPS itself, so put it behind something that does before sending it real data.
 
 Notebook 04 calls the Claude API to write alerts. Sign in first, or it falls back to template alerts:
 
