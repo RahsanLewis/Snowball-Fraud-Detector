@@ -224,3 +224,6 @@ __marimo__/
 
 # Datasets (re-fetch with scripts/download_data.py)
 data/
+
+# Saved models (rebuild with scripts/train_model.py)
+models/

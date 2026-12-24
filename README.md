@@ -27,9 +27,18 @@ The notebooks only show results. The logic is in the `fraud_detector` package un
 - `evaluation.py`: alert threshold for a precision floor, precision, recall and PR AUC.
 - `explanations.py`: top reasons, the LLM alert, its two checks and the template fallback.
 - `plaid.py`: Plaid adapter. Turns Plaid transactions into the timeline the features read, and skips what is not a card purchase.
+- `scoring.py`: save and load a trained model with its alert threshold and feature list, and score Plaid transactions.
 - `plots.py`: charts shared by the notebooks.
 
 Run the tests with `.venv/bin/python -m pytest`.
+
+To save a model that can score Plaid transactions:
+
+```bash
+.venv/bin/python scripts/train_model.py
+```
+
+It trains the date-only base model plus personal layer as notebook 03 does, saves the model, its alert threshold and its feature list to `models/base_personal_date_only/` (ignored by git), and fails if the saved model's test results differ from notebook 03's. `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
 
 Notebook 04 calls the Claude API to write alerts. Sign in first, or it falls back to template alerts:
 
@@ -55,6 +64,7 @@ Skipped transactions get no score and no alert, and are left out of the user's h
 - **Money in**: income, deposits, transfers in, loan disbursements.
 - **Refunds and credits**: any amount of zero or below.
 - **Categories Plaid adds later** under a new top-level group, until the adapter is updated.
+- **A pending transaction, once its posted transaction arrives.** The posted one is scored in its place.
 
 Weak category matches. Plaid's categories are mapped onto the 14 in the training data, and these have no close counterpart, so their scores deserve less trust:
 
