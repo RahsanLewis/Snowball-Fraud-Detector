@@ -26,9 +26,19 @@ The notebooks only show results. The logic is in the `fraud_detector` package un
 - `training.py`: the time split and the XGBoost settings.
 - `evaluation.py`: alert threshold for a precision floor, precision, recall and PR AUC.
 - `explanations.py`: top reasons, the LLM alert, its two checks and the template fallback.
+- `plaid.py`: Plaid adapter. Turns Plaid transactions into the timeline the features read, and skips what is not a card purchase.
+- `scoring.py`: save and load a trained model with its alert threshold and feature list, and score Plaid transactions.
 - `plots.py`: charts shared by the notebooks.
 
 Run the tests with `.venv/bin/python -m pytest`.
+
+To save a model that can score Plaid transactions:
+
+```bash
+.venv/bin/python scripts/train_model.py
+```
+
+It trains the date-only base model plus personal layer as notebook 03 does, saves the model, its alert threshold and its feature list to `models/base_personal_date_only/` (ignored by git), and fails if the saved model's test results differ from notebook 03's. `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
 
 Notebook 04 calls the Claude API to write alerts. Sign in first, or it falls back to template alerts:
 
@@ -39,3 +49,30 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 `scripts/download_data.py` fetches the [Sparkov fraud dataset](https://www.kaggle.com/datasets/kartik2112/fraud-detection) from Kaggle into `data/raw/` (about 500 MB, ignored by git). No Kaggle login was needed when this was written; if Kaggle asks for one, save an API token under `~/.kaggle/`.
 
 Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-train-on-sparkov-dataset.md).
+
+## Limits
+
+The models were trained on card purchases, so the Plaid adapter passes on card purchases only. It has been tested on made-up transactions, not on real Plaid data.
+
+Skipped transactions get no score and no alert, and are left out of the user's history:
+
+- **Cash withdrawals and crypto purchases.** The training data has nothing like them, so a score would be a guess. Both are real fraud routes, and a user gets no alert on them.
+- **Other transfers out**: wires, payment apps, moves to savings or investment accounts.
+- **Loan and card payments**, including buy now, pay later instalments, which pay off an earlier purchase.
+- **Rent.** It is large and expected, so it would mostly cause false alerts.
+- **Bank fees.**
+- **Money in**: income, deposits, transfers in, loan disbursements.
+- **Refunds and credits**: any amount of zero or below.
+- **Categories Plaid adds later** under a new top-level group, until the adapter is updated.
+- **A pending transaction, once its posted transaction arrives.** The posted one is scored in its place.
+
+Weak category matches. Plaid's categories are mapped onto the 14 in the training data, and these have no close counterpart, so their scores deserve less trust:
+
+- **Utilities** (electricity, internet, phone, water, waste) are treated as `home`.
+- **Services and government** (insurance, legal, accounting, education, postage, storage, taxes, donations) are treated as `misc`, as are tobacco, Plaid's "other" category and transactions Plaid gave no category.
+- **Superstores** are treated as `shopping`, though much of that spend is groceries.
+- **Convenience stores** are treated as `grocery`.
+- **Liquor stores and vending machines** are treated as `food_dining`.
+- **Parking, tolls, transit, taxis, bike hire and car repairs** are treated as `gas_transport`, alongside fuel.
+- **Music, TV and video game charges** are treated as `entertainment`, though most are online subscriptions.
+- **Purchases with no usable payment channel** are treated as in store, except at online marketplaces.

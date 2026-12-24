@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built; nothing is served yet. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter and a saved date-only model can score a user's Plaid transactions; nothing is served yet. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -31,6 +31,16 @@ Known quirks:
 
 - **Train on Sparkov, not ULB or IEEE-CIS.** Its columns are readable and map to Plaid fields. See [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-train-on-sparkov-dataset.md).
 - **The base model uses only Plaid-available features.** Currently: amount, category, payment channel, day of week, weekend flag, day of month, and optionally hour of day. Demographics, merchant names, locations and identifiers are excluded.
+- **Plaid categories map to the dataset's 14 by `personal_finance_category.detailed`.** The spending codes are the same in Plaid's v1 and v2 taxonomies, so one lookup serves both. Plaid's `payment_channel` picks between `_net` and `_pos`; channel `other` defaults to `_pos`, except online marketplaces, which go to `_net`.
+- **The model's payment channel is read off the mapped category, never passed through from Plaid.** Training only saw "unspecified" for the ten categories without a `_net` / `_pos` suffix.
+- **Transactions that are not card purchases are skipped**: neither scored nor added to history. That covers income, transfers in and out (including cash withdrawals and crypto), loan disbursements, loan payments (including card payments and buy now, pay later instalments), bank fees, rent, and refunds (amount of zero or below). Rent is large and expected, so it would mostly cause false alerts. Withdrawals and crypto are a known gap, listed in the README's limits.
+- **A detailed category Plaid adds later follows its primary category; a new primary category is skipped** as "unrecognised category", so a change to Plaid's list shows up in the skipped transactions. A transaction with no category goes to `misc`.
+- **The Plaid adapter dates a transaction by `authorized_date`, falling back to `date`,** and names the merchant by `merchant_name`, falling back to `name`. `account_id` stands in for the card number. `transaction_id` is carried through. Its timeline has no time of day, so history is built on the "to the day" clock.
+- **A pending transaction is dropped when a posted one's `pending_transaction_id` points to it.** Plaid gives the two different ids, and keeping both would count one purchase twice in history.
+- **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it as notebook 03 does and saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`. The script loads the saved model back and fails unless its test results equal notebook 03's; when the notebook's numbers change, update the ones in the script.
+- **Saved models stay out of git.** `models/` is ignored; the training script reproduces it.
+- **Scoring takes a user's whole Plaid history, not only the new transactions.** History features are rebuilt from it on every call.
+- **The adapter is tested on made-up transactions only**, in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
 - **The base model is transaction-only.** Anything that depends on a cardholder's history belongs to the personal layer.
 - **Hour of day is treated as optional.** Plaid returns a transaction time only for some banks, so every base model result is reported both with hour and date-only.
 - **Personal layer features look only at strictly earlier transactions by the same cardholder.** They never read `is_fraud`. `cc_num` and `merchant` are used to group history, never as model inputs.
@@ -90,11 +100,15 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 
 - Serve two base models (with and without hour) or one that tolerates a missing hour?
 - How to keep precision stable as the fraud rate drifts.
-- The mapping from Plaid's `personal_finance_category` onto the dataset's 14 categories has not been built.
+- The Plaid category mapping is untested on real Plaid data. Its weak matches are listed in the README's limits; how they score is unknown.
+- The Plaid adapter ignores `authorized_datetime`, so the with-hour models cannot be fed from Plaid yet.
+- A pending charge is scored when it arrives and its posted replacement is scored again, often at a different amount. Whether one purchase should be able to alert twice is undecided.
+- Scoring rebuilds a user's whole history on every call. Fine for one user; untested at volume.
 - How to score a user with little or no history. Untested; the fraud-only cards hide it.
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
-- No model file is saved yet; the notebooks only measure.
+- Only the date-only model is saved. The with-hour models are measured in notebooks only.
+- The saved model's alerts are not yet connected to the explanation layer.
 - Should alerts name the merchant? It is not a model input and is not sent to the LLM today.
 - Is Opus needed for a few sentences per alert, or would a smaller model pass the check as often?
 
@@ -109,8 +123,11 @@ src/fraud_detector/
   training.py      time split, Dataset, XGBoost settings
   evaluation.py    threshold for a precision floor, result rows, fraud-only cards, ablation
   explanations.py  reasons, alert prompt, checks, template, planted-reason test
+  plaid.py         Plaid adapter: category mapping, skipped transactions, timeline
+  scoring.py       save and load a model with its threshold and features, score Plaid transactions
   plots.py         precision-recall, confusion matrix and gain charts
 notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
-scripts/         download_data.py
+models/          saved models (ignored)
+scripts/         download_data.py, train_model.py
 tests/           run with .venv/bin/python -m pytest
 ```
