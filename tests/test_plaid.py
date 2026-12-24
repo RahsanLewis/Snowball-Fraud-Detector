@@ -7,6 +7,7 @@ from fraud_detector.features import CATEGORIES, DATE_ONLY_FEATURES, build_base_f
 from fraud_detector.plaid import (
     NOT_A_CARD_PURCHASE,
     NOT_A_CHARGE,
+    REPLACED_BY_POSTED,
     RENT,
     UNRECOGNISED_CATEGORY,
     adapt_transactions,
@@ -221,6 +222,25 @@ def test_skipped_transactions_stay_out_of_the_history():
     pd.testing.assert_frame_equal(history, build_personal_features(alone.timeline, to_the_day=True))
     assert history["history_count"].tolist() == [0, 1, 2]
     assert history["spend_7d"].tolist() == [0.0, 20.0, 30.0]  # p3's week holds the coffee and none of the rest
+
+
+def test_a_pending_transaction_is_dropped_when_its_posted_transaction_is_present():
+    pending = plaid_transaction("pending", 61.0, "FOOD_AND_DRINK_RESTAURANT", "2026-03-04", pending=True)
+    posted = plaid_transaction("posted", 73.2, "FOOD_AND_DRINK_RESTAURANT", "2026-03-05",  # tip added
+                               authorized_date="2026-03-04", pending=False, pending_transaction_id="pending")
+    still_pending = plaid_transaction("still pending", 9.0, "FOOD_AND_DRINK_COFFEE", "2026-03-06", pending=True)
+    later = plaid_transaction("later", 15.0, "FOOD_AND_DRINK_COFFEE", "2026-03-09", pending_transaction_id=None)
+
+    for order in ([pending, posted, still_pending, later], [later, still_pending, posted, pending]):
+        adapted = adapt_transactions(order)
+        assert adapted.timeline["transaction_id"].tolist() == ["posted", "still pending", "later"]
+        assert adapted.skipped[["transaction_id", "reason"]].values.tolist() == [["pending", REPLACED_BY_POSTED]]
+        history = build_personal_features(adapted.timeline, to_the_day=True)
+        assert history["history_count"].tolist() == [0, 1, 2]  # the dinner counts once
+        assert history["spend_7d"].tolist() == [0.0, 73.2, 82.2]
+
+    # On its own, the pending transaction is a purchase like any other.
+    assert adapt_transactions([pending]).timeline["transaction_id"].tolist() == ["pending"]
 
 
 def test_no_transactions_gives_an_empty_timeline():

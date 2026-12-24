@@ -65,6 +65,7 @@ ONLINE_WITHOUT_A_CHANNEL = {"GENERAL_MERCHANDISE_ONLINE_MARKETPLACES"}
 NOT_A_CARD_PURCHASE = "not a card purchase"
 RENT = "rent"
 NOT_A_CHARGE = "amount of zero or below"
+REPLACED_BY_POSTED = "pending, replaced by its posted transaction"
 UNRECOGNISED_CATEGORY = "unrecognised category"
 
 TIMELINE_COLUMNS = ["transaction_id", TIME_COLUMN, "cc_num", "merchant", "category", "amt", "confidence_level"]
@@ -118,14 +119,21 @@ def adapt_transactions(transactions: list[dict[str, Any]]) -> AdaptedTransaction
     The date is the day the purchase was authorised, or the day it posted when Plaid has no
     authorisation date. There is no time of day, so build history with ``to_the_day=True``.
 
+    A pending transaction is dropped when a posted one's ``pending_transaction_id`` points to it:
+    Plaid gives the two different ids, and keeping both would count one purchase twice.
+
     Skipped transactions are returned separately and are absent from the timeline, which keeps them
     out of every history feature.
     """
+    replaced = {transaction.get("pending_transaction_id") for transaction in transactions} - {None}
     kept, skipped = [], []
     for transaction in transactions:
         plaid_category = transaction.get("personal_finance_category") or {}
         primary, detailed = plaid_category.get("primary"), plaid_category.get("detailed")
-        category, reason = map_category(primary, detailed, transaction.get("payment_channel"))
+        if transaction["transaction_id"] in replaced:
+            category, reason = None, REPLACED_BY_POSTED
+        else:
+            category, reason = map_category(primary, detailed, transaction.get("payment_channel"))
         # Plaid gives money leaving the account a positive amount. Refunds and credits are negative.
         if category is not None and not transaction["amount"] > 0:
             category, reason = None, NOT_A_CHARGE
