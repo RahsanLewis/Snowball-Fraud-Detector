@@ -70,9 +70,13 @@ curl -s localhost:8000/score -H "X-API-Key: $FRAUD_API_KEY" -H "Content-Type: ap
 ```
 
 ```json
-{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false}],
+{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false, "not_enough_history": true, "habit_rule_applied": false}],
  "skipped": [{"transaction_id": "t2", "reason": "rent"}]}
 ```
+
+`not_enough_history` is true when the account has no purchase on an earlier day in the request. The score is still returned, but `alert` is always false. See [No alerts on a card's first day](#no-alerts-on-a-cards-first-day).
+
+`habit_rule_applied` is true when the purchase would have alerted but matches the user's habit at that merchant, so `alert` is false. The score is still returned. See [No alerts on a user's habits](#no-alerts-on-a-users-habits).
 
 Each transaction needs `transaction_id`, `account_id`, `amount` and `date`. The API also reads `authorized_date`, `merchant_name`, `name`, `payment_channel`, `personal_finance_category`, `pending` and `pending_transaction_id`, and ignores every other field. A badly formed request gets a 422 that says where the problem is without repeating what was sent. A request holds at most 20,000 transactions.
 
@@ -90,7 +94,47 @@ Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-trai
 
 ## Limits
 
-The models were trained on card purchases, so the Plaid adapter passes on card purchases only. It has been tested on made-up transactions, not on real Plaid data.
+The models were trained on card purchases, so the Plaid adapter passes on card purchases only.
+
+### Tested on one person's real data
+
+The automated tests use made-up transactions. The Plaid adapter, category mapping and saved model have also been run on one person's real card data:
+
+- **Before the two rules below:** 5 alerts out of 217 purchases, all false.
+- **After them:** 0 alerts out of 222 purchases.
+
+This is one user with no known fraud. It shows fewer false alerts, not that the system catches real fraud, and the rules were designed after seeing those false alerts.
+
+### Spending bursts are mostly missed
+
+In made-up tests of a burst of six purchases over two days, by 50 users with six months of history, four of the six never alerted. Every burst raised at least one alert, from its large grocery or online purchase. The two rules below did not cause the misses: the model scored those purchases low.
+
+### No alerts on a card's first day
+
+A purchase on a card (a Plaid `account_id`) with no purchase on an earlier day is scored but never alerted on, and `/score` marks it `not_enough_history`. In the training data, every fraud with no history is on a card that only ever commits fraud, which is a simulator artefact. The model learned that no history means fraud, and scored ordinary first purchases high.
+
+- **Blind spot: real fraud on a card's first day gets no alert**, however high its score. This covers every purchase that day, and applies to each account separately, even if the user's other accounts have long histories. Skipped transactions do not count as history.
+- **Sending only new transactions silences alerts.** History comes from the request alone, so a request without earlier purchases makes every account look new.
+- **Cost on validation:** recall falls from 71.5% to 66.3% and precision from 90.1% to 89.4%, at the same threshold. All 59 lost catches are on fraud-only cards. No false alert is removed there, because the validation data has no normal card with an empty history; the benefit is on real cards.
+- The test results in the notebooks and in the saved model's details are measured without this rule or the habit rule below.
+
+### No alerts on a user's habits
+
+The model flags nearly every small gas station purchase, because Sparkov has no normal ones under $17, and a long record of buying lunch there does not lower the score. So a purchase that would have alerted does not when:
+
+- it is $100 or less,
+- Plaid gave a `merchant_name`, and
+- the user paid that same merchant on at least 3 earlier days, on any of their cards in the request, at amounts within 50% of this one.
+
+Visits at other amounts, such as fuel at the same station, neither count nor cancel the habit. What this costs:
+
+- **The first visits still alert**, until there are 3 earlier days. A purchase whose merchant Plaid did not name always can.
+- **Blind spot: fraud repeated at one merchant goes quiet from the fourth day.** Earlier visits count even if they alerted, because the API is not told which purchases were confirmed as fraud.
+- **Blind spot: a stolen card used where the user often shops, for a usual amount of $100 or less, gets no alert.** Broad names such as online marketplaces make this likelier.
+- **Cost on validation**, on top of the first-day rule: 2 more frauds missed ($21 and $24) and 1 false alert removed. Recall falls from 66.3% to 66.1%; precision goes from 89.4% to 89.5%.
+- **That cost may be understated.** The $100 limit was chosen after seeing these results, each simulated user has one card so counting across cards is untested there, and simulated fraud does not imitate habits. The gain is expected on real purchases, since the dataset has no small gas habits.
+
+### Skipped transactions
 
 Skipped transactions get no score and no alert, and are left out of the user's history:
 
@@ -104,7 +148,9 @@ Skipped transactions get no score and no alert, and are left out of the user's h
 - **Categories Plaid adds later** under a new top-level group, until the adapter is updated.
 - **A pending transaction, once its posted transaction arrives.** The posted one is scored in its place.
 
-Weak category matches. Plaid's categories are mapped onto the 14 in the training data, and these have no close counterpart, so their scores deserve less trust:
+### Weak category matches
+
+Plaid's categories are mapped onto the 14 in the training data, and these have no close counterpart, so their scores deserve less trust:
 
 - **Utilities** (electricity, internet, phone, water, waste) are treated as `home`.
 - **Services and government** (insurance, legal, accounting, education, postage, storage, taxes, donations) are treated as `misc`, as are tobacco, Plaid's "other" category and transactions Plaid gave no category.

@@ -167,6 +167,9 @@ def test_the_timeline_has_the_fields_the_features_read():
     assert timeline["trans_date_trans_time"].tolist() == [pd.Timestamp("2026-03-06"), pd.Timestamp("2026-03-07")]
     # Merchant name when Plaid has one, the raw description otherwise.
     assert timeline["merchant"].tolist() == ["CORNER SHOP #12", "Corner Shop"]
+    # The habit rule's merchant name is never the raw description.
+    assert timeline["merchant_name"].isna().tolist() == [True, False]
+    assert timeline["merchant_name"].iloc[1] == "Corner Shop"
     assert timeline["cc_num"].tolist() == ["account B", "account A"]
     assert timeline["category"].tolist() == ["travel", "grocery_pos"]
     assert timeline["amt"].tolist() == [12.5, 80.0]

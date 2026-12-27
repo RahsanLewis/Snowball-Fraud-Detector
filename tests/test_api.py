@@ -1,6 +1,7 @@
 """Tests for the scoring API, on a small made-up model and made-up transactions only."""
 
 import logging
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -67,13 +68,38 @@ def test_score_returns_each_purchase_and_the_skipped_transactions_with_reasons(c
 
     assert [purchase["transaction_id"] for purchase in body["purchases"]] == ["usual 1", "usual 2", "large", "usual 3"]
     assert [purchase["alert"] for purchase in body["purchases"]] == [False, False, True, False]
-    assert all(set(purchase) == {"transaction_id", "score", "alert"} for purchase in body["purchases"])
+    assert all(set(purchase) == {"transaction_id", "score", "alert", "not_enough_history", "habit_rule_applied"}
+               for purchase in body["purchases"])
+    assert [purchase["not_enough_history"] for purchase in body["purchases"]] == [True, False, False, False]
+    assert not any(purchase["habit_rule_applied"] for purchase in body["purchases"])
     direct = score_plaid_transactions(TRANSACTIONS, saved)
     assert [purchase["score"] for purchase in body["purchases"]] == pytest.approx(direct["score"].tolist())
 
     assert {skip["transaction_id"]: skip["reason"] for skip in body["skipped"]} == {
         "rent": RENT, "refund": NOT_A_CHARGE, "cash": NOT_A_CARD_PURCHASE, "large pending": REPLACED_BY_POSTED,
     }
+
+
+def test_a_high_score_on_a_cards_first_day_is_returned_without_an_alert(client, saved):
+    first = plaid_transaction("first", 950.0, "2026-03-09", "GENERAL_MERCHANDISE_ELECTRONICS")
+    response = client.post("/score", json={"transactions": [first]}, headers=WITH_KEY)
+    assert response.status_code == 200
+    [purchase] = response.json()["purchases"]
+    assert purchase["score"] >= saved.threshold
+    assert purchase["alert"] is False
+    assert purchase["not_enough_history"] is True
+
+
+def test_score_says_when_the_habit_rule_stopped_an_alert(saved, tmp_path, monkeypatch):
+    monkeypatch.setenv(API_KEY_VARIABLE, KEY)
+    alerts_on_everything = save_model(replace(saved, threshold=0.0), tmp_path / "model")
+    visits = [plaid_transaction(f"visit {day}", 10.0, f"2026-03-{day:02d}") for day in range(1, 5)]
+    with TestClient(create_app(alerts_on_everything)) as test_client:
+        response = test_client.post("/score", json={"transactions": visits}, headers=WITH_KEY)
+    assert response.status_code == 200
+    purchases = response.json()["purchases"]
+    assert [purchase["alert"] for purchase in purchases] == [False, True, True, False]
+    assert [purchase["habit_rule_applied"] for purchase in purchases] == [False, False, False, True]
 
 
 def test_no_transactions_gives_empty_lists(client):

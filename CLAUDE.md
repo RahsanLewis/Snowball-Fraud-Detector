@@ -40,11 +40,19 @@ Known quirks:
 - **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it as notebook 03 does and saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`. The script loads the saved model back and fails unless its test results equal notebook 03's; when the notebook's numbers change, update the ones in the script.
 - **Saved models stay out of git.** `models/` is ignored; the training script reproduces it.
 - **Scoring takes a user's whole Plaid history, not only the new transactions.** History features are rebuilt from it on every call.
-- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score and alert plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup.
+- **No alert without history.** A purchase on a card (`account_id`) with no purchase on an earlier day keeps its score but is never an alert, and `/score` marks it `not_enough_history`. The rule is in `score_timeline`, outside the model; the model and threshold are unchanged. The model learned "no history means fraud" from the fraud-only cards: all 390 zero-history frauds in the train file are on them.
+  - Cost on validation, same threshold: recall 71.5% to 66.3%, precision 90.1% to 89.4%. All 59 lost catches are on fraud-only cards, and no false alert is removed there.
+  - Blind spot: real fraud on an account's first day gets no alert. A caller that sends only new transactions gets none at all.
+  - Notebook results, and the saved model's test results, are measured without this rule or the habit rule.
+- **Habit rule: no alert on a purchase the user makes habitually.** It applies at $100 or less, when the user paid the same Plaid `merchant_name` on at least 3 earlier days, on any card in the request, at amounts within 50% of this one. Other amounts neither count nor cancel the habit. `/score` sets `habit_rule_applied` only when the rule stopped an alert. It is `matches_habit` in `scoring.py`, applied by `score_plaid_transactions` after the no-history rule.
+  - It never applies without `merchant_name`. The timeline carries that name separately from `merchant`, which falls back to the raw description.
+  - Cost on validation, on top of the no-history rule: 2 more frauds missed, 1 false alert removed; recall 66.3% to 66.1%, precision 89.4% to 89.5%. Without the $100 limit it misses 6. The limit was chosen after seeing validation, so do not treat these as unbiased.
+  - Blind spots: fraud repeated at one merchant goes quiet from the fourth day, since alerted visits count, and so does a stolen card used at the user's usual merchants for usual amounts.
+- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score, alert, `not_enough_history` and `habit_rule_applied` plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup.
 - **`/score` requires the secret key in `FRAUD_API_KEY`, sent in the `X-API-Key` header.** The app refuses to start if the key is unset or still the `.env.example` placeholder, or if no model is saved. `.env` stays out of git.
 - **The API never logs or saves transaction data.** Validation errors say where the problem is without repeating the value sent, and a scoring failure is logged by its exception type only. `tests/test_api.py` checks this; keep it passing.
 - **The explanation layer is not connected to the API.** `/score` returns scores and alerts, no reasons or alert text.
-- **The adapter is tested on made-up transactions only**, in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
+- **The adapter's automated tests use made-up transactions only.** They are in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
 - **The base model is transaction-only.** Anything that depends on a cardholder's history belongs to the personal layer.
 - **Hour of day is treated as optional.** Plaid returns a transaction time only for some banks, so every base model result is reported both with hour and date-only.
 - **Personal layer features look only at strictly earlier transactions by the same cardholder.** They never read `is_fraud`. `cc_num` and `merchant` are used to group history, never as model inputs.
@@ -98,17 +106,23 @@ Explanation layer, on the same test alerts (1,570 date only, 2,320 with hour). F
 - Each alert takes two LLM requests: one to write it, one to review it.
 - When amount or category is the strongest reason, the alert can only say so ("the main reasons were the amount and that it was an in-store grocery charge"), which tells the user little.
 
+Real Plaid data, one person's cards, date-only saved model: 5 alerts out of 217 purchases, all false; after the no-history and habit rules, 0 alerts out of 222. This is one user with no known fraud, and the rules were designed after seeing those alerts. It shows fewer false alerts, not that real fraud is caught. Never put merchants or amounts from real data in the repo.
+
+Made-up spending bursts (six purchases over two days, 50 users with six months of history): four of the six purchases never alerted, with or without the two rules. Every burst raised at least one alert, from its large grocery or online purchase.
+
 From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 and 03:59, and median fraud is $390 against $47 for legitimate transactions.
 
 ## Open questions
 
 - Serve two base models (with and without hour) or one that tolerates a missing hour?
 - How to keep precision stable as the fraud rate drifts.
-- The Plaid category mapping is untested on real Plaid data. Its weak matches are listed in the README's limits; how they score is unknown.
+- The Plaid category mapping has been run on one person's real data only, with no known fraud. Its weak matches are listed in the README's limits; how well they score is unknown.
+- How to catch a burst of spending. The model misses most purchases in a made-up two-day burst.
 - The Plaid adapter ignores `authorized_datetime`, so the with-hour models cannot be fed from Plaid yet.
 - A pending charge is scored when it arrives and its posted replacement is scored again, often at a different amount. Whether one purchase should be able to alert twice is undecided.
 - Scoring rebuilds a user's whole history on every call. Fine for one user; untested at volume.
-- How to score a user with little or no history. Untested; the fraud-only cards hide it.
+- How to catch fraud on a card's first day. The no-history rule stays silent there, and the fraud-only cards hide how the model would do on real new cards.
+- Small `gas_transport` purchases (under about $22) score as fraud however often the user makes them, because normal ones in the dataset start at $17. The habit rule covers repeat visits only: the first ones still alert, as do one-off parking, tolls, transit and taxis. A category remap is proposed, not built.
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.
