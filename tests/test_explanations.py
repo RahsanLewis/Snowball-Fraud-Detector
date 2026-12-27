@@ -1,5 +1,7 @@
 """Tests for the explanation layer. Run with: .venv/bin/python -m pytest"""
 
+import threading
+import time
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -7,12 +9,14 @@ import anthropic
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import FakeLLM
 from xgboost import XGBClassifier
 
 from fraud_detector import explanations
 from fraud_detector.explanations import (
     Reason,
     contributions,
+    dropped_card_test,
     fact_for,
     invented_figures,
     planted_reason_test,
@@ -22,7 +26,9 @@ from fraud_detector.explanations import (
     transaction_summary,
     write_alert,
     write_alerts,
+    write_in_parallel,
 )
+from fraud_detector.features import PERSONAL_FEATURES
 
 VALUES = {
     "amount": 977.01, "category": "shopping_net", "payment_channel": "online", "day_of_week": 6,
@@ -34,8 +40,8 @@ VALUES = {
 }
 SUMMARY = transaction_summary(977.01, "shopping_net", datetime(2020, 6, 21, 23, 5), time_known=True)
 REASONS = [
-    Reason("amount_vs_usual", "The amount is 8.3 times your average earlier transaction.", 2.0),
-    Reason("spend_1d", "You spent $1,310.50 in the 24 hours before this charge.", 1.0),
+    Reason("amount_vs_usual", "The amount is 8.3 times your average earlier purchase on this card.", 2.0),
+    Reason("spend_1d", "Your purchases on this card came to $1,310.50 in the 24 hours before this charge.", 1.0),
 ]
 
 
@@ -75,11 +81,25 @@ def test_every_feature_has_a_fact(to_the_day):
 
 def test_facts_state_values_exactly():
     assert fact_for("amount", VALUES, True) == "The charge was $977.01."
-    assert fact_for("amount_vs_usual", VALUES, True) == "The amount is 8.3 times your average earlier transaction."
-    assert fact_for("amount_vs_max", VALUES, True) == "The amount is 63% of your largest earlier transaction."
+    assert fact_for("amount_vs_usual", VALUES, True) == (
+        "The amount is 8.3 times your average earlier purchase on this card.")
+    assert fact_for("amount_vs_max", VALUES, True) == "The amount is 63% of your largest earlier purchase on this card."
     assert fact_for("hour", VALUES, False) == "The charge was made in the 11 PM hour."
-    assert fact_for("is_new_merchant", VALUES, True) == "You have not paid this merchant before."
-    assert fact_for("days_since_last", VALUES, False) == "Your previous transaction was 29 minutes earlier."
+    assert fact_for("is_new_merchant", VALUES, True) == "You have not paid this merchant on this card before."
+    assert fact_for("days_since_last", VALUES, False) == (
+        "Your previous purchase on this card was 29 minutes earlier.")
+
+
+@pytest.mark.parametrize("to_the_day", [True, False])
+@pytest.mark.parametrize("changes", [{}, {"history_count": 0, "is_new_merchant": 0, "is_new_category": 1}])
+def test_every_fact_about_history_says_it_is_about_this_card(to_the_day, changes):
+    for feature in PERSONAL_FEATURES:
+        assert "on this card" in fact_for(feature, VALUES | changes, to_the_day)
+
+
+def test_both_prompts_say_on_this_card_must_be_kept():
+    for prompt in (explanations.WRITER_PROMPT, explanations.REVIEWER_PROMPT):
+        assert "You have not paid this merchant on this card before" in " ".join(prompt.split())
 
 
 def test_history_facts_name_the_clock_they_were_built_on():
@@ -211,3 +231,66 @@ def test_planted_reasons_are_put_before_the_closing_sentence_and_checked():
     ]
     missed = planted_reason_test(written, FakeClient(CLEAN_REVIEW))
     assert not missed["caught"].any()
+
+
+def test_a_reason_without_on_this_card_is_planted_and_checked():
+    alert = explanations.Alert(f"{GOOD_ALERT} Please check whether you recognise it.", "llm", REASONS)
+    template = explanations.Alert("Template.", "template", REASONS)
+    written = [{"model": "date only", "summary": SUMMARY, "alert": a} for a in (alert, template, alert)]
+    broad = ["You have not paid this merchant before.", "The amount is 8.3 times your average earlier purchase."]
+    # The second reviewer reply leaves off the full stop, which still counts as catching it.
+    caught = '{"not_on_the_list": [{"quote": "%s", "why": "leaves out on this card"}]}'
+    client = FakeClient(caught % broad[0], caught % broad[1].rstrip("."))
+    results = dropped_card_test(written, client)
+    assert results["planted"].tolist() == broad and results["caught"].all()
+    assert results["feature"].tolist() == ["is_new_merchant", "amount_vs_usual"]
+    first, second = (request["messages"][0]["content"] for request in client.requests)
+    assert "3. You have not paid this merchant on this card before." in first  # the narrower fact is listed
+    assert f"{broad[0]} Please check" in first and f"{broad[1]} Please check" in second
+    assert "merchant" not in second
+    assert not dropped_card_test(written, FakeClient(CLEAN_REVIEW, CLEAN_REVIEW))["caught"].any()
+
+
+def test_no_request_is_started_after_the_deadline():
+    client = FakeClient()
+    alert = write_alert(SUMMARY, REASONS, client, deadline=time.monotonic() - 1)
+    assert alert.written_by == "template" and client.requests == []
+
+
+def test_an_alert_still_being_written_at_the_deadline_is_never_reviewed():
+    release, replied = threading.Event(), threading.Event()
+
+    def slow_writer(request):
+        release.wait(10)
+        replied.set()
+        return FakeLLM.ALERT
+
+    llm = FakeLLM(writer=slow_writer)
+    before = set(threading.enumerate())
+    [alert] = write_in_parallel([(SUMMARY, REASONS)], llm, seconds=0.05)
+    assert alert.written_by == "template" and alert.problem == "out of time"
+    background = set(threading.enumerate()) - before
+    release.set()
+    for thread in background:
+        thread.join(10)
+    assert replied.is_set() and len(llm.requests) == 1  # the writer finished late; no review followed
+
+
+def test_a_slow_alert_does_not_hold_back_the_others():
+    release = threading.Event()
+
+    def writer(request):
+        if "slow" in request["messages"][0]["content"]:
+            release.wait(10)
+        return FakeLLM.ALERT
+
+    try:
+        alerts = write_in_parallel([("A slow charge", REASONS), ("A charge", REASONS)], FakeLLM(writer), seconds=0.5)
+    finally:
+        release.set()
+    assert [alert.written_by for alert in alerts] == ["template", "llm"]
+
+
+def test_an_unexpected_failure_gives_the_template():
+    [alert] = write_in_parallel([(SUMMARY, REASONS)], FakeLLM(writer=RuntimeError("boom")), seconds=5)
+    assert alert.written_by == "template" and alert.problem == "unexpected RuntimeError"

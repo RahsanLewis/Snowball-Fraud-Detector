@@ -28,7 +28,7 @@ The notebooks only show results. The logic is in the `fraud_detector` package un
 - `explanations.py`: top reasons, the LLM alert, its two checks and the template fallback.
 - `plaid.py`: Plaid adapter. Turns Plaid transactions into the timeline the features read, and skips what is not a card purchase.
 - `scoring.py`: save and load a trained model with its alert threshold and feature list, and score Plaid transactions.
-- `api.py`: scoring API, a small FastAPI app around `score_plaid_transactions`.
+- `api.py`: scoring API, a small FastAPI app that scores a user's Plaid transactions and explains the alerts.
 - `plots.py`: charts shared by the notebooks.
 
 Run the tests with `.venv/bin/python -m pytest`.
@@ -56,6 +56,7 @@ The API refuses to start if `FRAUD_API_KEY` is unset or still the placeholder, o
 
 - `GET /health` says whether the model is loaded. It needs no key.
 - `POST /score` needs the key in an `X-API-Key` header. Send one user's full list of Plaid transactions, not only the new ones: each purchase is judged against the earlier ones in the same request.
+- `POST /explain` needs the same key. It explains up to 5 of those transactions; see [Explaining alerts](#explaining-alerts).
 
 ```bash
 curl -s localhost:8000/score -H "X-API-Key: $FRAUD_API_KEY" -H "Content-Type: application/json" -d '{
@@ -80,9 +81,34 @@ curl -s localhost:8000/score -H "X-API-Key: $FRAUD_API_KEY" -H "Content-Type: ap
 
 Each transaction needs `transaction_id`, `account_id`, `amount` and `date`. The API also reads `authorized_date`, `merchant_name`, `name`, `payment_channel`, `personal_finance_category`, `pending` and `pending_transaction_id`, and ignores every other field. A badly formed request gets a 422 that says where the problem is without repeating what was sent. A request holds at most 20,000 transactions.
 
-Transaction data is never logged or saved: it is held only while the request is answered. The API does not serve HTTPS itself, so put it behind something that does before sending it real data.
+Transaction data is never logged or saved: it is held only while the request is answered. `/score` sends nothing to any other service. The API does not serve HTTPS itself, so put it behind something that does before sending it real data.
 
-Notebook 04 calls the Claude API to write alerts. Sign in first, or it falls back to template alerts:
+### Explaining alerts
+
+`POST /explain` takes the same full list of transactions plus 1 to 5 `transaction_ids`. It scores them again, under the same rules as `/score`, and returns one entry per id in the order asked:
+
+```json
+{"explanations": [
+  {"transaction_id": "t9", "status": "explained",
+   "alert_text": "A $950.00 in-store shopping charge on Monday 9 March 2026 was flagged for review. ...",
+   "reasons": ["The charge was $950.00.", "The amount is 24.7 times your average earlier purchase on this card."],
+   "written_by": "llm"},
+  {"transaction_id": "t1", "status": "not_an_alert", "alert_text": null, "reasons": [], "written_by": null}
+]}
+```
+
+- `explained`: the purchase is an alert. `written_by` is `llm`, or `template` when the LLM could not be used or its text failed a check. Both are built from the same `reasons`.
+- `not_an_alert`: scored, but not an alert.
+- `skipped`: not scored, for example rent. `/score` gives the reason.
+- `not_found`: the id is not among the transactions sent.
+
+Only alerts cause LLM requests: two each, one to write the text and one to check its reasons. The LLM gets 30 seconds for the whole request, and any alert not ready by then uses the template. More than 5 ids gets a 422.
+
+**What leaves the machine:** for each explained alert, Anthropic's API receives its amount, category, date and reasons, which include spending totals. It never receives merchant names, account ids or transaction ids.
+
+Reasons say "on this card" because history is kept per account, and the user may have others.
+
+The LLM needs credentials. Set `ANTHROPIC_API_KEY` in `.env`, or sign in with the `ant` CLI. Without either, `/explain` still works and uses the template. Notebook 04 uses the same credentials:
 
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart

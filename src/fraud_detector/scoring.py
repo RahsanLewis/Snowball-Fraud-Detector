@@ -65,6 +65,14 @@ def load_model(directory: Path = DATE_ONLY_MODEL_DIR) -> SavedModel:
     return SavedModel(model, details["features"], details["clock"], details["threshold"], details["results"])
 
 
+def model_inputs(timeline: pd.DataFrame, saved: SavedModel) -> pd.DataFrame:
+    """The model's features for every transaction in a timeline sorted by time, plus ones it may not use."""
+    inputs = build_base_features(timeline)
+    if saved.clock is None:
+        return inputs
+    return pd.concat([inputs, build_personal_features(timeline, to_the_day=CLOCKS[saved.clock])], axis=1)
+
+
 def score_timeline(timeline: pd.DataFrame, saved: SavedModel) -> pd.DataFrame:
     """A fraud score and an alert yes/no for every transaction in a timeline sorted by time.
 
@@ -77,12 +85,10 @@ def score_timeline(timeline: pd.DataFrame, saved: SavedModel) -> pd.DataFrame:
     if timeline.empty:
         return pd.DataFrame(columns=SCORE_COLUMNS).astype(
             {"score": float, "alert": bool, "not_enough_history": bool})
-    inputs = build_base_features(timeline)
+    inputs = model_inputs(timeline, saved)
     not_enough_history = np.zeros(len(timeline), dtype=bool)
     if saved.clock is not None:
-        history = build_personal_features(timeline, to_the_day=CLOCKS[saved.clock])
-        inputs = pd.concat([inputs, history], axis=1)
-        not_enough_history = (history["history_count"] == 0).to_numpy()
+        not_enough_history = (inputs["history_count"] == 0).to_numpy()
     score = saved.model.predict_proba(inputs[saved.features])[:, 1]
     return pd.DataFrame(
         {

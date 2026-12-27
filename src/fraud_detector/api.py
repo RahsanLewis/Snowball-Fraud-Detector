@@ -1,18 +1,23 @@
-"""Scoring API: a small web service around ``score_plaid_transactions``.
+"""Scoring API: a small web service around ``score_plaid_transactions`` and the explanation layer.
 
 Run it with ``uvicorn fraud_detector.api:create_app --factory``.
 
 - ``POST /score`` takes one user's full list of Plaid transactions and returns a fraud score and
   an alert yes/no for each card purchase, whether the card had too little history to alert on,
   whether the habit rule stopped an alert, plus the transactions that were skipped and why.
+- ``POST /explain`` takes the same list plus up to MAX_EXPLAINED transaction ids, scores it again and
+  returns a short alert text with its reasons for each of those ids that is an alert. This is the
+  only endpoint that calls the LLM. When the LLM is down, slow or has no credentials the text is a
+  template built from the same reasons.
 - ``GET /health`` says whether the model is loaded.
 
-The saved model is loaded once, at startup. ``/score`` needs the secret key from the
+The saved model is loaded once, at startup. ``/score`` and ``/explain`` need the secret key from the
 ``FRAUD_API_KEY`` environment variable in the ``X-API-Key`` header; the app refuses to start
 without one.
 
 Transaction data is never logged or saved. It lives only for the length of the request, error
-responses do not repeat what was sent, and a failure is logged by its type alone.
+responses do not repeat what was sent, and a failure is logged by its type alone. ``/explain`` sends
+the LLM an alert's amount, category, date and reasons, and never a merchant name or an id.
 """
 
 from __future__ import annotations
@@ -23,13 +28,16 @@ import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated, Literal
 
+import anthropic
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from fraud_detector.explanations import LLM_SECONDS, Explanation, explain_plaid_transactions
 from fraud_detector.plaid import adapt_transactions
 from fraud_detector.scoring import DATE_ONLY_MODEL_DIR, load_model, score_plaid_transactions
 
@@ -37,6 +45,7 @@ API_KEY_VARIABLE = "FRAUD_API_KEY"
 API_KEY_HEADER = "X-API-Key"
 API_KEY_PLACEHOLDER = "replace-with-a-long-random-string"  # the value in .env.example
 MAX_TRANSACTIONS = 20_000  # per request; years of one user's history fit well inside this
+MAX_EXPLAINED = 5  # transaction ids per /explain request; each alert takes two LLM requests
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +87,18 @@ class ScoreRequest(BaseModel):
         return self
 
 
+class ExplainRequest(ScoreRequest):
+    """One user's full transaction history, and which of its transactions to explain."""
+
+    transaction_ids: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1, max_length=MAX_EXPLAINED)
+
+    @model_validator(mode="after")
+    def requested_ids_are_unique(self) -> ExplainRequest:
+        if len(set(self.transaction_ids)) != len(self.transaction_ids):
+            raise ValueError("every id in transaction_ids must appear only once")
+        return self
+
+
 class ScoredPurchase(BaseModel):
     transaction_id: str
     score: float  # the model's fraud score, 0 to 1
@@ -96,6 +117,19 @@ class ScoreResponse(BaseModel):
     skipped: list[SkippedTransaction]
 
 
+class ExplainedTransaction(BaseModel):
+    transaction_id: str
+    # Only "explained" is an alert. "skipped" was not scored; "not_found" is not among the transactions sent.
+    status: Literal["explained", "not_an_alert", "skipped", "not_found"]
+    alert_text: str | None = None
+    reasons: list[str] = []  # plain facts, strongest first
+    written_by: Literal["llm", "template"] | None = None
+
+
+class ExplainResponse(BaseModel):
+    explanations: list[ExplainedTransaction]  # one per requested id, in the order asked
+
+
 class Health(BaseModel):
     status: str
     model_loaded: bool
@@ -112,9 +146,37 @@ def read_api_key() -> str:
     return key
 
 
-def create_app(model_dir: Path = DATE_ONLY_MODEL_DIR) -> FastAPI:
-    """The API. Raises if the secret key is not set; fails at startup if there is no saved model."""
+def make_llm_client() -> anthropic.Anthropic | None:
+    """A client that gives up in time for the template, or None if the SDK's settings are unusable.
+
+    Missing credentials do not fail here: each LLM request then fails at once and the template is used.
+    """
+    try:
+        return anthropic.Anthropic(timeout=LLM_SECONDS, max_retries=0)
+    except Exception as error:
+        logger.warning("No LLM client, so alerts will use the template: %s", type(error).__name__)
+        return None
+
+
+def explained(explanation: Explanation) -> ExplainedTransaction:
+    """What the caller sees. Why a template was used is left out: it can quote the LLM's rejected text."""
+    answer = ExplainedTransaction(transaction_id=explanation.transaction_id, status=explanation.status)
+    if explanation.alert is not None:
+        answer.alert_text = explanation.alert.text
+        answer.reasons = [reason.fact for reason in explanation.alert.reasons]
+        answer.written_by = explanation.alert.written_by
+    return answer
+
+
+def create_app(model_dir: Path = DATE_ONLY_MODEL_DIR, llm_client: anthropic.Anthropic | None = None) -> FastAPI:
+    """The API. Raises if the secret key is not set; fails at startup if there is no saved model.
+
+    ``llm_client`` replaces the Anthropic client ``/explain`` uses, for tests.
+    """
     api_key = read_api_key()
+    # At debug level the SDK logs whole requests, which hold the facts about a transaction.
+    logging.getLogger("anthropic").setLevel(logging.WARNING)
+    llm_client = llm_client or make_llm_client()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -156,5 +218,16 @@ def create_app(model_dir: Path = DATE_ONLY_MODEL_DIR) -> FastAPI:
             purchases=scored.to_dict("records"),
             skipped=skipped[["transaction_id", "reason"]].to_dict("records"),
         )
+
+    @app.post("/explain", dependencies=[Depends(require_key)])
+    def explain(body: ExplainRequest, request: Request) -> ExplainResponse:
+        transactions = [transaction.model_dump(mode="json") for transaction in body.transactions]
+        try:
+            explanations = explain_plaid_transactions(
+                transactions, body.transaction_ids, request.app.state.saved_model, llm_client)
+        except Exception as error:
+            logger.error("Explaining failed: %s", type(error).__name__)
+            raise HTTPException(status_code=500, detail="Explaining failed.") from None
+        return ExplainResponse(explanations=[explained(explanation) for explanation in explanations])
 
     return app

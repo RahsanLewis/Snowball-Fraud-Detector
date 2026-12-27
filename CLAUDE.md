@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small scoring API can score a user's Plaid transactions; the API runs locally only and is not deployed. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small API can score a user's Plaid transactions and explain the alerts; the API runs locally only and is not deployed. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -48,10 +48,15 @@ Known quirks:
   - It never applies without `merchant_name`. The timeline carries that name separately from `merchant`, which falls back to the raw description.
   - Cost on validation, on top of the no-history rule: 2 more frauds missed, 1 false alert removed; recall 66.3% to 66.1%, precision 89.4% to 89.5%. Without the $100 limit it misses 6. The limit was chosen after seeing validation, so do not treat these as unbiased.
   - Blind spots: fraud repeated at one merchant goes quiet from the fourth day, since alerted visits count, and so does a stolen card used at the user's usual merchants for usual amounts.
-- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score, alert, `not_enough_history` and `habit_rule_applied` plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup.
-- **`/score` requires the secret key in `FRAUD_API_KEY`, sent in the `X-API-Key` header.** The app refuses to start if the key is unset or still the `.env.example` placeholder, or if no model is saved. `.env` stays out of git.
-- **The API never logs or saves transaction data.** Validation errors say where the problem is without repeating the value sent, and a scoring failure is logged by its exception type only. `tests/test_api.py` checks this; keep it passing.
-- **The explanation layer is not connected to the API.** `/score` returns scores and alerts, no reasons or alert text.
+- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score, alert, `not_enough_history` and `habit_rule_applied` plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup. `POST /explain` is described below.
+- **`/score` and `/explain` require the secret key in `FRAUD_API_KEY`, sent in the `X-API-Key` header.** The app refuses to start if the key is unset or still the `.env.example` placeholder, or if no model is saved. `.env` stays out of git.
+- **The API never logs or saves transaction data.** Validation errors say where the problem is without repeating the value sent, and a failure is logged by its exception type only. That includes alert text. `create_app` holds the `anthropic` logger at WARNING, because at debug level the SDK logs whole requests. `tests/test_api.py` checks this; keep it passing.
+- **`/score` never calls the LLM.** It returns scores and alerts, no reasons or alert text.
+- **`POST /explain` connects the explanation layer.** It takes the full history plus 1 to 5 `transaction_ids`, scores again with `score_plaid_transactions`, and returns each id's status: `explained`, `not_an_alert`, `skipped` or `not_found`. Only `explained` causes LLM requests. The logic is `explain_plaid_transactions` in `explanations.py`.
+  - More than 5 ids is a 422 before any scoring.
+  - Alerts are written in parallel within 30 seconds in total (`LLM_SECONDS`), with no SDK retries. Once time is up, no new LLM request starts, so an alert still being written is never sent for review. Late alerts, any LLM failure and missing credentials all give the template.
+  - The response says `llm` or `template` but not why, because the reason can quote rejected text.
+- **Facts about history say "on this card".** History is kept per `account_id`, and a user may have other cards, so "You have not paid this merchant before" can be false. Both prompts require the words, and the reason check must reject an alert that drops them.
 - **The adapter's automated tests use made-up transactions only.** They are in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
 - **The base model is transaction-only.** Anything that depends on a cardholder's history belongs to the personal layer.
 - **Hour of day is treated as optional.** Plaid returns a transaction time only for some banks, so every base model result is reported both with hour and date-only.
@@ -61,7 +66,7 @@ Known quirks:
 - **History runs across the train and test files as one timeline.** A cardholder's past carries over; labels do not.
 - **Reasons come from SHAP values and are written as facts by code.** Only features that pushed the score towards fraud count. The LLM sees those sentences and a one-line transaction summary: no feature names, SHAP values, card numbers, merchant names or labels.
 - **Every LLM alert passes two checks before use.** Each figure in it must appear in the facts it was given (code), and each reason it gives must be one of those facts (a second LLM request that reviews the alert against the facts list). If either check fails or cannot run, the template alert built from the same facts is used. Keep `tests/test_explanations.py` passing.
-- **The reason check is itself tested with planted reasons** in notebook 04. Keep that test when the prompts change.
+- **The reason check is itself tested with planted reasons** in notebook 04, including listed reasons with "on this card" removed. Keep that test when the prompts change.
 - **The explanation layer uses Claude Opus 5.6** (`claude-opus-5-6`) through the Anthropic SDK, at low effort.
 - **Evaluate with precision, recall and PR AUC**, never accuracy. Report recall at a 90% precision floor, with the threshold chosen on validation, alongside the full precision-recall curve.
 - **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once.
@@ -103,6 +108,8 @@ Explanation layer, on the same test alerts (1,570 date only, 2,320 with hour). F
 - The amount is among the top reasons in 97% of date-only alerts and the strongest in 60%. Recent spend against usual daily spend appears in 69%. With a time of day, the hour is a reason in 63% of alerts. A new merchant or category is almost never a top reason.
 - All 20 sampled alerts (10 per model) were written by the LLM and passed both checks; none fell back to the template. 20 is too few to give a fallback rate.
 - The reason check caught 20 of 20 planted reasons (an invented reason inserted into each passing alert) and flagged nothing else in those alerts. Subtler slips, such as one strengthened word, are untested.
+- It also caught 20 of 20 listed facts planted with "on this card" removed, ten of them "You have not paid this merchant before.", and flagged nothing else.
+- `/explain` with five alerts took about 3 seconds in three live runs on made-up transactions, all 15 written by the LLM. The limit is 30 seconds.
 - Each alert takes two LLM requests: one to write it, one to review it.
 - When amount or category is the strongest reason, the alert can only say so ("the main reasons were the amount and that it was an in-store grocery charge"), which tells the user little.
 
@@ -126,7 +133,6 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.
-- The saved model's alerts are not yet connected to the explanation layer.
 - Where the API is deployed, and what serves HTTPS in front of it. It has one shared key, no rate limit and no per-user access control.
 - The API is stateless: the caller sends a user's full history on every request. Whether it should keep history itself is undecided.
 - Should alerts name the merchant? It is not a model input and is not sent to the LLM today.
@@ -142,10 +148,10 @@ src/fraud_detector/
   features.py      base model features, personal layer features and their two checks
   training.py      time split, Dataset, XGBoost settings
   evaluation.py    threshold for a precision floor, result rows, fraud-only cards, ablation
-  explanations.py  reasons, alert prompt, checks, template, planted-reason test
+  explanations.py  reasons, alert prompt, checks, template, Plaid alerts for the API, planted-reason tests
   plaid.py         Plaid adapter: category mapping, skipped transactions, timeline
   scoring.py       save and load a model with its threshold and features, score Plaid transactions
-  api.py           scoring API: POST /score, GET /health
+  api.py           scoring API: POST /score, POST /explain, GET /health
   plots.py         precision-recall, confusion matrix and gain charts
 notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
 models/          saved models (ignored)

@@ -1,13 +1,40 @@
-"""Fixtures shared by the scoring and API tests: a small made-up timeline and a model trained on it."""
+"""Shared by the tests: a small made-up timeline, a model trained on it, and a fake LLM."""
+
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from fraud_detector.evaluation import scores, threshold_for_precision
+from fraud_detector.explanations import WRITER_PROMPT
 from fraud_detector.features import CATEGORIES, CLOCKS, build_base_features, build_personal_features
 from fraud_detector.scoring import DATE_ONLY_MODEL_CLOCK, DATE_ONLY_MODEL_FEATURES, SavedModel
 from fraud_detector.training import make_dataset, train_model
+
+
+class FakeLLM:
+    """Stands in for anthropic.Anthropic when alerts are written in parallel, so in no fixed order.
+
+    ``writer`` and ``reviewer`` are each the reply text, an exception to raise, or a function of the
+    request that returns either.
+    """
+
+    ALERT = "We flagged one of your charges. Please check whether you recognise it."
+    CLEAN_REVIEW = '{"not_on_the_list": []}'
+
+    def __init__(self, writer=ALERT, reviewer=CLEAN_REVIEW):
+        self.requests = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+        self.writer, self.reviewer = writer, reviewer
+
+    def create(self, **request):
+        self.requests.append(request)
+        answer = self.writer if request["system"] == WRITER_PROMPT else self.reviewer
+        answer = answer(request) if callable(answer) else answer
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=answer)])
 
 
 @pytest.fixture(scope="session")
