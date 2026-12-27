@@ -28,7 +28,7 @@ The rule that stops an alert on a small purchase when the user has paid the same
 _Avoid_: Whitelist, trusted merchant
 
 **Reason**:
-A feature that pushed an alert's score towards fraud, stated as one factual sentence about the transaction. Reasons are written by code from the feature's value, not by the LLM.
+A feature that pushed an alert's score towards fraud, stated as one factual sentence about the transaction. Reasons are written by code from the feature's value, not by the LLM. One about history covers a single card and says "on this card".
 _Avoid_: Explanation, driver, SHAP value
 
 **Explanation layer**:
