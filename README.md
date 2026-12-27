@@ -90,7 +90,7 @@ Transaction data is never logged or saved: it is held only while the request is 
 ```json
 {"explanations": [
   {"transaction_id": "t9", "status": "explained",
-   "alert_text": "A $950.00 in-store shopping charge on Monday 9 March 2026 was flagged for review. ...",
+   "alert_text": "A $950.00 in-store shopping charge on Monday, March 9, 2026 was flagged for review. ...",
    "reasons": ["The charge was $950.00.", "The amount is 24.7 times your average earlier purchase on this card."],
    "written_by": "llm"},
   {"transaction_id": "t1", "status": "not_an_alert", "alert_text": null, "reasons": [], "written_by": null}

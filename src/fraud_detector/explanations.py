@@ -211,10 +211,10 @@ def top_reasons(
 
 
 def transaction_summary(amount: float, category: str, when: datetime, time_known: bool) -> str:
-    """What the alert is about, e.g. 'A $977.01 online shopping charge on Sunday 21 June 2020 in the 11 PM hour'."""
+    """What the alert is about, e.g. 'A $977.01 online shopping charge on Sunday, June 21, 2020 in the 11 PM hour'."""
     summary = (
         f"A {money(amount)} {CATEGORY_NAMES.get(category, category)} charge on "
-        f"{WEEKDAYS[when.weekday()]} {when.day} {when:%B %Y}"
+        f"{WEEKDAYS[when.weekday()]}, {when:%B} {when.day}, {when.year}"
     )
     return f"{summary} in the {clock_hour(when.hour)} hour" if time_known else summary
 
@@ -225,7 +225,7 @@ WRITER_PROMPT = """\
 You write fraud alerts for Snowball, an app that helps people pay off debt. A fraud model has \
 flagged one of the user's card transactions, and the user will read your alert as a notification \
 in the app. They need to know which transaction it is and why it was flagged, so they can decide \
-whether they recognise it.
+whether they recognize it.
 
 Each request gives you the transaction and a numbered list of reasons the model flagged it, \
 strongest first. That list is the complete explanation: the model looked at nothing else. Every \
@@ -248,9 +248,10 @@ such reason you give, even when that repeats the words; do not leave it to be un
 another sentence.
 - The transaction was flagged, not confirmed as fraud. Do not say or imply that it is fraud.
 
-Write two to four sentences of plain text addressed to the user as "you", starting with which \
-transaction was flagged. Finish by asking them to check whether they recognise the charge. Do not \
-suggest any other action, because you do not know what the app offers. Reply with the alert only.
+Write two to four sentences of plain text addressed to the user as "you", in US spelling, starting \
+with which transaction was flagged. Finish by asking them to check whether they recognize the \
+charge. Do not suggest any other action, because you do not know what the app offers. Reply with \
+the alert only.
 """
 
 REVIEWER_PROMPT = """\
@@ -275,7 +276,7 @@ card before", and must be reported. It counts as said only if the words apply to
 statement, such as one "on this card" covering two comparisons in one sentence;
 - a figure that differs from the list;
 - any statement or implication that the transaction is fraud, or a guess about what happened;
-- advice beyond asking the user to check whether they recognise the charge.
+- advice beyond asking the user to check whether they recognize the charge.
 
 Do not report:
 - a listed reason put into plainer words, or a statistical term explained, as long as any "on this \
@@ -330,7 +331,7 @@ def template_alert(summary: str, reasons: list[Reason]) -> str:
     """The alert used when the LLM's text cannot be trusted or the LLM cannot be reached."""
     # The summary already gives the amount and category, so those two facts are not repeated.
     facts = [reason.fact for reason in reasons if reason.feature not in ("amount", "category")]
-    return " ".join([f"{summary} was flagged for review.", *facts, "Please check whether you recognise this charge."])
+    return " ".join([f"{summary} was flagged for review.", *facts, "Please check whether you recognize this charge."])
 
 
 class NoUsableReply(Exception):

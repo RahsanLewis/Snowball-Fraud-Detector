@@ -20,7 +20,7 @@ class FakeLLM:
     request that returns either.
     """
 
-    ALERT = "We flagged one of your charges. Please check whether you recognise it."
+    ALERT = "We flagged one of your charges. Please check whether you recognize it."
     CLEAN_REVIEW = '{"not_on_the_list": []}'
 
     def __init__(self, writer=ALERT, reviewer=CLEAN_REVIEW):
