@@ -3,6 +3,7 @@
 import pandas as pd
 import pytest
 
+from fraud_detector.features import DATE_ONLY_FEATURES, build_base_features
 from fraud_detector.scoring import (
     DATE_ONLY_MODEL_CLOCK,
     DATE_ONLY_MODEL_FEATURES,
@@ -12,6 +13,7 @@ from fraud_detector.scoring import (
     score_plaid_transactions,
     score_timeline,
 )
+from fraud_detector.training import make_dataset, train_model
 
 
 def plaid_purchase(transaction_id: str, amount: float, date: str, **fields) -> dict:
@@ -50,11 +52,55 @@ def test_each_plaid_purchase_gets_a_score_and_an_alert(saved):
         plaid_purchase("usual 3", 38.0, "2026-03-12"),
     ]
     result = score_plaid_transactions(transactions, saved)
-    assert list(result.columns) == ["transaction_id", "score", "alert"]
+    assert list(result.columns) == ["transaction_id", "score", "alert", "not_enough_history"]
     assert result["transaction_id"].tolist() == ["usual 1", "usual 2", "large", "usual 3"]
     assert result["score"].between(0, 1).all()
-    assert result["alert"].tolist() == (result["score"] >= saved.threshold).tolist()
+    assert result["not_enough_history"].tolist() == [True, False, False, False]
     assert result["alert"].tolist() == [False, False, True, False]
+
+
+def test_no_alert_on_a_cards_first_day_however_high_the_score(saved):
+    first_day = [plaid_purchase("first", 950.0, "2026-03-01"), plaid_purchase("same day", 900.0, "2026-03-01")]
+    result = score_plaid_transactions(first_day, saved)
+    assert (result["score"] >= saved.threshold).all()  # the score is returned unchanged
+    assert not result["alert"].any()
+    assert result["not_enough_history"].all()
+
+
+def test_one_purchase_on_an_earlier_day_is_enough_history(saved):
+    transactions = [plaid_purchase("first", 35.0, "2026-03-01"), plaid_purchase("next day", 950.0, "2026-03-02")]
+    result = score_plaid_transactions(transactions, saved).set_index("transaction_id")
+    assert result["not_enough_history"].to_dict() == {"first": True, "next day": False}
+    assert result.loc["next day", "alert"]
+
+
+def test_history_on_another_account_or_in_skipped_transactions_does_not_count(saved):
+    transactions = [
+        plaid_purchase("other account", 35.0, "2026-03-01", account_id="account B"),
+        plaid_purchase("refund", -35.0, "2026-03-02"),
+        plaid_purchase("first pending", 950.0, "2026-03-04", pending=True),
+        plaid_purchase("first", 950.0, "2026-03-05", pending_transaction_id="first pending"),
+    ]
+    first = score_plaid_transactions(transactions, saved).set_index("transaction_id").loc["first"]
+    assert first["score"] >= saved.threshold
+    assert first["not_enough_history"] and not first["alert"]
+
+
+def test_with_enough_history_an_alert_is_still_a_score_at_or_above_the_threshold(labelled_timeline, saved):
+    result = score_timeline(labelled_timeline, saved)
+    first_day = labelled_timeline.groupby("cc_num")["trans_date_trans_time"].transform("min")
+    assert (result["not_enough_history"] == (labelled_timeline["trans_date_trans_time"] == first_day)).all()
+    enough = result[~result["not_enough_history"]]
+    assert enough["alert"].any()
+    assert (enough["alert"] == (enough["score"] >= saved.threshold)).all()
+
+
+def test_a_model_without_history_features_alerts_on_score_alone(labelled_timeline, saved):
+    dataset = make_dataset(labelled_timeline, 2400, build_base_features(labelled_timeline))
+    base_only = SavedModel(train_model(dataset, DATE_ONLY_FEATURES), DATE_ONLY_FEATURES, None, saved.threshold, {})
+    result = score_plaid_transactions([plaid_purchase("first", 950.0, "2026-03-01")], base_only)
+    assert result["alert"].tolist() == [True]
+    assert result["not_enough_history"].tolist() == [False]
 
 
 def test_skipped_and_replaced_transactions_get_no_score_and_do_not_change_the_others(saved):
@@ -89,7 +135,7 @@ def test_no_purchases_gives_no_scores(saved):
     refund_only = [plaid_purchase("refund", -20.0, "2026-03-02")]
     for transactions in ([], refund_only):
         result = score_plaid_transactions(transactions, saved)
-        assert list(result.columns) == ["transaction_id", "score", "alert"]
+        assert list(result.columns) == ["transaction_id", "score", "alert", "not_enough_history"]
         assert result.empty
 
 

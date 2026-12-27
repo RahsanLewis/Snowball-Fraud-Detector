@@ -40,7 +40,11 @@ Known quirks:
 - **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it as notebook 03 does and saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`. The script loads the saved model back and fails unless its test results equal notebook 03's; when the notebook's numbers change, update the ones in the script.
 - **Saved models stay out of git.** `models/` is ignored; the training script reproduces it.
 - **Scoring takes a user's whole Plaid history, not only the new transactions.** History features are rebuilt from it on every call.
-- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score and alert plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup.
+- **No alert without history.** A purchase on a card (`account_id`) with no purchase on an earlier day keeps its score but is never an alert, and `/score` marks it `not_enough_history`. The rule is in `score_timeline`, outside the model; the model and threshold are unchanged. The model learned "no history means fraud" from the fraud-only cards: all 390 zero-history frauds in the train file are on them.
+  - Cost on validation, same threshold: recall 71.5% to 66.3%, precision 90.1% to 89.4%. All 59 lost catches are on fraud-only cards, and no false alert is removed there.
+  - Blind spot: real fraud on an account's first day gets no alert. A caller that sends only new transactions gets none at all.
+  - Notebook results, and the saved model's test results, are measured without the rule.
+- **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score, alert and `not_enough_history` plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup.
 - **`/score` requires the secret key in `FRAUD_API_KEY`, sent in the `X-API-Key` header.** The app refuses to start if the key is unset or still the `.env.example` placeholder, or if no model is saved. `.env` stays out of git.
 - **The API never logs or saves transaction data.** Validation errors say where the problem is without repeating the value sent, and a scoring failure is logged by its exception type only. `tests/test_api.py` checks this; keep it passing.
 - **The explanation layer is not connected to the API.** `/score` returns scores and alerts, no reasons or alert text.
@@ -108,7 +112,8 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - The Plaid adapter ignores `authorized_datetime`, so the with-hour models cannot be fed from Plaid yet.
 - A pending charge is scored when it arrives and its posted replacement is scored again, often at a different amount. Whether one purchase should be able to alert twice is undecided.
 - Scoring rebuilds a user's whole history on every call. Fine for one user; untested at volume.
-- How to score a user with little or no history. Untested; the fraud-only cards hide it.
+- How to catch fraud on a card's first day. The no-history rule stays silent there, and the fraud-only cards hide how the model would do on real new cards.
+- Small `gas_transport` purchases (under about $22) score as fraud however often the user makes them, because normal ones in the dataset start at $17. This also hits parking, tolls, transit and taxis. A habit rule and a category remap are proposed, not built.
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.

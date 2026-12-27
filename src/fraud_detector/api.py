@@ -3,7 +3,8 @@
 Run it with ``uvicorn fraud_detector.api:create_app --factory``.
 
 - ``POST /score`` takes one user's full list of Plaid transactions and returns a fraud score and
-  an alert yes/no for each card purchase, plus the transactions that were skipped and why.
+  an alert yes/no for each card purchase, whether the card had too little history to alert on, plus
+  the transactions that were skipped and why.
 - ``GET /health`` says whether the model is loaded.
 
 The saved model is loaded once, at startup. ``/score`` needs the secret key from the
@@ -81,6 +82,7 @@ class ScoredPurchase(BaseModel):
     transaction_id: str
     score: float  # the model's fraud score, 0 to 1
     alert: bool  # flagged for review; never a statement that it is fraud
+    not_enough_history: bool  # no purchase on an earlier day on this account, so alert is always false
 
 
 class SkippedTransaction(BaseModel):

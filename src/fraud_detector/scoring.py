@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from xgboost import XGBClassifier
 
@@ -25,7 +26,7 @@ DATE_ONLY_MODEL_FEATURES = DATE_ONLY_FEATURES + PERSONAL_FEATURES
 DATE_ONLY_MODEL_CLOCK = "to the day"
 
 MODEL_FILE, DETAILS_FILE = "model.json", "details.json"
-SCORE_COLUMNS = ["transaction_id", "score", "alert"]
+SCORE_COLUMNS = ["transaction_id", "score", "alert", "not_enough_history"]
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class SavedModel:
     model: XGBClassifier
     features: list[str]  # model inputs, in the order the model was trained on
     clock: str | None  # key of CLOCKS the history features are built on; None for no history
-    threshold: float  # a transaction scoring at or above this is an alert
+    threshold: float  # a transaction scoring at or above this is an alert, given enough history
     results: dict[str, Any]  # how the threshold was chosen and what it gave on the test file
 
 
@@ -62,16 +63,28 @@ def score_timeline(timeline: pd.DataFrame, saved: SavedModel) -> pd.DataFrame:
     """A fraud score and an alert yes/no for every transaction in a timeline sorted by time.
 
     Each transaction is judged against the earlier transactions of the same card in the timeline.
+    When the model uses history and the card has none (to the day: no transaction on an earlier
+    calendar day), the transaction keeps its score but is never an alert, and ``not_enough_history``
+    is true. In training every fraud with no history was on a fraud-only card, a simulator artefact,
+    so the model scores ordinary first purchases as fraud.
     """
     if timeline.empty:
-        return pd.DataFrame({"transaction_id": [], "score": pd.Series(dtype=float), "alert": pd.Series(dtype=bool)})
+        return pd.DataFrame(columns=SCORE_COLUMNS).astype(
+            {"score": float, "alert": bool, "not_enough_history": bool})
     inputs = build_base_features(timeline)
+    not_enough_history = np.zeros(len(timeline), dtype=bool)
     if saved.clock is not None:
         history = build_personal_features(timeline, to_the_day=CLOCKS[saved.clock])
         inputs = pd.concat([inputs, history], axis=1)
+        not_enough_history = (history["history_count"] == 0).to_numpy()
     score = saved.model.predict_proba(inputs[saved.features])[:, 1]
     return pd.DataFrame(
-        {"transaction_id": timeline["transaction_id"].to_numpy(), "score": score, "alert": score >= saved.threshold}
+        {
+            "transaction_id": timeline["transaction_id"].to_numpy(),
+            "score": score,
+            "alert": (score >= saved.threshold) & ~not_enough_history,
+            "not_enough_history": not_enough_history,
+        }
     )
 
 
@@ -79,8 +92,9 @@ def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedMod
     """A fraud score and an alert yes/no for each card purchase among a user's Plaid transactions.
 
     Pass the user's whole transaction history, not only the new ones: a purchase is judged against
-    the user's earlier purchases, and with none it is judged with no history. Transactions the
-    adapter skips get no row. Rows are oldest first.
+    the earlier purchases on the same account. With none on an earlier day it is scored but never an
+    alert, and ``not_enough_history`` is true. Transactions the adapter skips get no row. Rows are
+    oldest first.
 
     An alert says the purchase was flagged, never that it is fraud.
     """

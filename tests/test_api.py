@@ -67,13 +67,24 @@ def test_score_returns_each_purchase_and_the_skipped_transactions_with_reasons(c
 
     assert [purchase["transaction_id"] for purchase in body["purchases"]] == ["usual 1", "usual 2", "large", "usual 3"]
     assert [purchase["alert"] for purchase in body["purchases"]] == [False, False, True, False]
-    assert all(set(purchase) == {"transaction_id", "score", "alert"} for purchase in body["purchases"])
+    assert all(set(purchase) == {"transaction_id", "score", "alert", "not_enough_history"} for purchase in body["purchases"])
+    assert [purchase["not_enough_history"] for purchase in body["purchases"]] == [True, False, False, False]
     direct = score_plaid_transactions(TRANSACTIONS, saved)
     assert [purchase["score"] for purchase in body["purchases"]] == pytest.approx(direct["score"].tolist())
 
     assert {skip["transaction_id"]: skip["reason"] for skip in body["skipped"]} == {
         "rent": RENT, "refund": NOT_A_CHARGE, "cash": NOT_A_CARD_PURCHASE, "large pending": REPLACED_BY_POSTED,
     }
+
+
+def test_a_high_score_on_a_cards_first_day_is_returned_without_an_alert(client, saved):
+    first = plaid_transaction("first", 950.0, "2026-03-09", "GENERAL_MERCHANDISE_ELECTRONICS")
+    response = client.post("/score", json={"transactions": [first]}, headers=WITH_KEY)
+    assert response.status_code == 200
+    [purchase] = response.json()["purchases"]
+    assert purchase["score"] >= saved.threshold
+    assert purchase["alert"] is False
+    assert purchase["not_enough_history"] is True
 
 
 def test_no_transactions_gives_empty_lists(client):

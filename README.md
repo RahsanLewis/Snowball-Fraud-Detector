@@ -70,9 +70,11 @@ curl -s localhost:8000/score -H "X-API-Key: $FRAUD_API_KEY" -H "Content-Type: ap
 ```
 
 ```json
-{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false}],
+{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false, "not_enough_history": true}],
  "skipped": [{"transaction_id": "t2", "reason": "rent"}]}
 ```
+
+`not_enough_history` is true when the account has no purchase on an earlier day in the request. The score is still returned, but `alert` is always false. See [No alerts on a card's first day](#no-alerts-on-a-cards-first-day).
 
 Each transaction needs `transaction_id`, `account_id`, `amount` and `date`. The API also reads `authorized_date`, `merchant_name`, `name`, `payment_channel`, `personal_finance_category`, `pending` and `pending_transaction_id`, and ignores every other field. A badly formed request gets a 422 that says where the problem is without repeating what was sent. A request holds at most 20,000 transactions.
 
@@ -92,6 +94,17 @@ Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-trai
 
 The models were trained on card purchases, so the Plaid adapter passes on card purchases only. It has been tested on made-up transactions, not on real Plaid data.
 
+### No alerts on a card's first day
+
+A purchase on a card (a Plaid `account_id`) with no purchase on an earlier day is scored but never alerted on, and `/score` marks it `not_enough_history`. In the training data, every fraud with no history is on a card that only ever commits fraud, which is a simulator artefact. The model learned that no history means fraud, and scored ordinary first purchases high.
+
+- **Blind spot: real fraud on a card's first day gets no alert**, however high its score. This covers every purchase that day, and applies to each account separately, even if the user's other accounts have long histories. Skipped transactions do not count as history.
+- **Sending only new transactions silences alerts.** History comes from the request alone, so a request without earlier purchases makes every account look new.
+- **Cost on validation:** recall falls from 71.5% to 66.3% and precision from 90.1% to 89.4%, at the same threshold. All 59 lost catches are on fraud-only cards. No false alert is removed there, because the validation data has no normal card with an empty history; the benefit is on real cards.
+- The test results in the notebooks and in the saved model's details are measured without this rule.
+
+### Skipped transactions
+
 Skipped transactions get no score and no alert, and are left out of the user's history:
 
 - **Cash withdrawals and crypto purchases.** The training data has nothing like them, so a score would be a guess. Both are real fraud routes, and a user gets no alert on them.
@@ -104,7 +117,9 @@ Skipped transactions get no score and no alert, and are left out of the user's h
 - **Categories Plaid adds later** under a new top-level group, until the adapter is updated.
 - **A pending transaction, once its posted transaction arrives.** The posted one is scored in its place.
 
-Weak category matches. Plaid's categories are mapped onto the 14 in the training data, and these have no close counterpart, so their scores deserve less trust:
+### Weak category matches
+
+Plaid's categories are mapped onto the 14 in the training data, and these have no close counterpart, so their scores deserve less trust:
 
 - **Utilities** (electricity, internet, phone, water, waste) are treated as `home`.
 - **Services and government** (insurance, legal, accounting, education, postage, storage, taxes, donations) are treated as `misc`, as are tobacco, Plaid's "other" category and transactions Plaid gave no category.
