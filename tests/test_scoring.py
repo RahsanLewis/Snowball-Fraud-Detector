@@ -99,12 +99,16 @@ def test_with_enough_history_an_alert_is_still_a_score_at_or_above_the_threshold
     assert (enough["alert"] == (enough["score"] >= saved.threshold)).all()
 
 
-def test_a_model_without_history_features_alerts_on_score_alone(labelled_timeline, saved):
+def test_a_model_without_history_features_alerts_on_score_alone(labelled_timeline):
     dataset = make_dataset(labelled_timeline, 2400, build_base_features(labelled_timeline))
-    base_only = SavedModel(train_model(dataset, DATE_ONLY_FEATURES), DATE_ONLY_FEATURES, None, saved.threshold, {})
-    result = score_plaid_transactions([plaid_purchase("first", 950.0, "2026-03-01")], base_only)
-    assert result["alert"].tolist() == [True]
-    assert result["not_enough_history"].tolist() == [False]
+    base_only = SavedModel(train_model(dataset, DATE_ONLY_FEATURES), DATE_ONLY_FEATURES, None, 0.0, {})
+    first = [plaid_purchase("first", 950.0, "2026-03-01")]
+    # The thresholds come from the purchase's own score, which differs slightly between machines.
+    [score] = score_plaid_transactions(first, base_only)["score"].tolist()
+    for threshold, alert in [(score, True), (score + 0.01, False)]:
+        result = score_plaid_transactions(first, replace(base_only, threshold=threshold))
+        assert result["alert"].tolist() == [alert]
+        assert result["not_enough_history"].tolist() == [False]
 
 
 def test_skipped_and_replaced_transactions_get_no_score_and_do_not_change_the_others(saved):
