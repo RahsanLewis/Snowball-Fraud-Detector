@@ -1,5 +1,7 @@
 """Tests for saving a model and scoring Plaid transactions, on a small made-up timeline and made-up transactions."""
 
+from dataclasses import replace
+
 import pandas as pd
 import pytest
 
@@ -14,6 +16,8 @@ from fraud_detector.scoring import (
     score_timeline,
 )
 from fraud_detector.training import make_dataset, train_model
+
+PLAID_SCORE_COLUMNS = ["transaction_id", "score", "alert", "not_enough_history", "habit_rule_applied"]
 
 
 def plaid_purchase(transaction_id: str, amount: float, date: str, **fields) -> dict:
@@ -52,7 +56,7 @@ def test_each_plaid_purchase_gets_a_score_and_an_alert(saved):
         plaid_purchase("usual 3", 38.0, "2026-03-12"),
     ]
     result = score_plaid_transactions(transactions, saved)
-    assert list(result.columns) == ["transaction_id", "score", "alert", "not_enough_history"]
+    assert list(result.columns) == PLAID_SCORE_COLUMNS
     assert result["transaction_id"].tolist() == ["usual 1", "usual 2", "large", "usual 3"]
     assert result["score"].between(0, 1).all()
     assert result["not_enough_history"].tolist() == [True, False, False, False]
@@ -135,7 +139,7 @@ def test_no_purchases_gives_no_scores(saved):
     refund_only = [plaid_purchase("refund", -20.0, "2026-03-02")]
     for transactions in ([], refund_only):
         result = score_plaid_transactions(transactions, saved)
-        assert list(result.columns) == ["transaction_id", "score", "alert", "not_enough_history"]
+        assert list(result.columns) == PLAID_SCORE_COLUMNS
         assert result.empty
 
 
@@ -143,3 +147,107 @@ def test_a_model_that_needs_a_time_of_day_cannot_score_plaid_transactions(saved)
     to_the_second = SavedModel(saved.model, saved.features, "to the second", saved.threshold, saved.results)
     with pytest.raises(ValueError, match="date only"):
         score_plaid_transactions([plaid_purchase("p1", 35.0, "2026-03-01")], to_the_second)
+
+
+# --- The habit rule ---
+
+
+@pytest.fixture
+def alerts_on_everything(saved) -> SavedModel:
+    """With a threshold of zero every purchase on a card with history alerts, unless the habit rule stops it."""
+    return replace(saved, threshold=0.0)
+
+
+def lunches(*dates: str, amount: float = 10.0, **fields) -> list[dict]:
+    return [plaid_purchase(f"{fields.get('account_id', 'A')} {date}", amount, date, merchant_name="Fuel Stop", **fields)
+            for date in dates]
+
+
+THREE_DAYS = ("2026-03-02", "2026-03-04", "2026-03-06")
+
+
+def judge(earlier: list[dict], saved: SavedModel, amount: float = 10.0, **fields) -> pd.Series:
+    """The result for a purchase at Fuel Stop on 2026-03-10, after ``earlier``.
+
+    A purchase elsewhere gives its account history, so "not enough history" never decides the result.
+    """
+    start = plaid_purchase("start", 20.0, "2026-02-20", merchant_name="Bookshop")
+    this = plaid_purchase("this", amount, "2026-03-10", **({"merchant_name": "Fuel Stop"} | fields))
+    return score_plaid_transactions([start, *earlier, this], saved).set_index("transaction_id").loc["this"]
+
+
+def assert_stopped(result: pd.Series) -> None:
+    assert result["habit_rule_applied"] and not result["alert"]
+
+
+def assert_alerts(result: pd.Series) -> None:
+    assert result["alert"] and not result["habit_rule_applied"]
+
+
+def test_a_habit_on_three_earlier_days_stops_the_alert_and_keeps_the_score(alerts_on_everything):
+    result = judge(lunches(*THREE_DAYS), alerts_on_everything)
+    assert_stopped(result)
+    never = replace(alerts_on_everything, threshold=2.0)
+    assert result["score"] == judge(lunches(*THREE_DAYS), never)["score"]
+
+
+def test_two_earlier_days_are_not_a_habit_however_many_visits(alerts_on_everything):
+    twice_a_day = lunches(*THREE_DAYS[:2]) + [
+        visit | {"transaction_id": visit["transaction_id"] + " again"} for visit in lunches(*THREE_DAYS[:2])]
+    assert_alerts(judge(twice_a_day, alerts_on_everything))
+
+
+def test_visits_on_the_same_day_or_later_do_not_count(alerts_on_everything):
+    assert_alerts(judge(lunches(*THREE_DAYS[:2], "2026-03-10", "2026-03-11"), alerts_on_everything))
+
+
+@pytest.mark.parametrize(("earlier_amount", "counts"), [(4.99, False), (5.0, True), (15.0, True), (15.01, False)])
+def test_only_amounts_within_half_of_this_one_count(alerts_on_everything, earlier_amount, counts):
+    result = judge(lunches(*THREE_DAYS, amount=earlier_amount), alerts_on_everything)
+    (assert_stopped if counts else assert_alerts)(result)
+
+
+def test_larger_fuel_fill_ups_at_the_same_merchant_neither_count_nor_cancel_the_habit(alerts_on_everything):
+    fill_ups = [plaid_purchase(f"fuel {date}", 55.0, date, merchant_name="Fuel Stop")
+                for date in ("2026-03-01", "2026-03-03", "2026-03-04", "2026-03-07", "2026-03-09")]
+    assert_alerts(judge(fill_ups, alerts_on_everything))
+    assert_alerts(judge(fill_ups + lunches(*THREE_DAYS[:2]), alerts_on_everything))
+    assert_stopped(judge(fill_ups + lunches(*THREE_DAYS), alerts_on_everything))
+
+
+@pytest.mark.parametrize(("amount", "stopped"), [(100.0, True), (100.01, False)])
+def test_a_purchase_over_100_dollars_can_always_alert(alerts_on_everything, amount, stopped):
+    result = judge(lunches(*THREE_DAYS, amount=100.0), alerts_on_everything, amount=amount)
+    (assert_stopped if stopped else assert_alerts)(result)
+
+
+def test_visits_on_all_of_the_users_cards_count_together(alerts_on_everything):
+    across = lunches(*THREE_DAYS[:1]) + lunches(*THREE_DAYS[1:], account_id="account B")
+    assert_stopped(judge(across, alerts_on_everything))
+
+
+@pytest.mark.parametrize("missing", [None, "", "  "])
+def test_without_a_merchant_name_the_rule_never_applies(alerts_on_everything, missing):
+    unnamed = [visit | {"merchant_name": missing, "name": "FUEL STOP #1"} for visit in lunches(*THREE_DAYS)]
+    assert_alerts(judge(unnamed, alerts_on_everything, merchant_name=missing, name="FUEL STOP #1"))
+    # A raw description equal to a merchant's name is not that merchant's name.
+    raw = [visit | {"merchant_name": missing, "name": "Fuel Stop"} for visit in lunches(*THREE_DAYS)]
+    assert_alerts(judge(raw, alerts_on_everything))
+
+
+def test_visits_to_other_merchants_and_skipped_transactions_do_not_count(alerts_on_everything):
+    elsewhere = [visit | {"merchant_name": "Other Fuel"} for visit in lunches(*THREE_DAYS)]
+    assert_alerts(judge(elsewhere, alerts_on_everything))
+    fees = lunches(*THREE_DAYS, personal_finance_category={"primary": "BANK_FEES", "detailed": "BANK_FEES_ATM_FEES"})
+    assert_alerts(judge(fees, alerts_on_everything))
+
+
+def test_a_new_card_says_not_enough_history_rather_than_habit(alerts_on_everything):
+    result = judge(lunches(*THREE_DAYS), alerts_on_everything, account_id="new card")
+    assert result["not_enough_history"]
+    assert not result["alert"] and not result["habit_rule_applied"]
+
+
+def test_the_field_is_false_when_the_score_would_not_have_alerted(saved):
+    result = judge(lunches(*THREE_DAYS), replace(saved, threshold=2.0))
+    assert not result["alert"] and not result["habit_rule_applied"]

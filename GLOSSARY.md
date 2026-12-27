@@ -16,12 +16,16 @@ _Avoid_: User model, habit model, personalisation
 A model input that can be computed from the fields Plaid returns for a transaction. Only these may be used by the base model.
 
 **Alert**:
-A transaction whose score is at or above the threshold, on a card with enough history, shown to the user for review. An alert says a transaction was flagged, never that it is fraud.
+A transaction whose score is at or above the threshold, on a card with enough history and not covered by the habit rule, shown to the user for review. An alert says a transaction was flagged, never that it is fraud.
 _Avoid_: Fraud, detection, hit
 
 **Not enough history**:
 Said of a transaction on a card with no purchase on an earlier day. It is scored but never becomes an alert.
 _Avoid_: New user, cold start
+
+**Habit rule**:
+The rule that stops an alert on a small purchase when the user has paid the same merchant similar amounts on several earlier days, on any of their cards. It runs after the model and leaves the score alone.
+_Avoid_: Whitelist, trusted merchant
 
 **Reason**:
 A feature that pushed an alert's score towards fraud, stated as one factual sentence about the transaction. Reasons are written by code from the feature's value, not by the LLM.

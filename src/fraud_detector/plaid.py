@@ -68,7 +68,9 @@ NOT_A_CHARGE = "amount of zero or below"
 REPLACED_BY_POSTED = "pending, replaced by its posted transaction"
 UNRECOGNISED_CATEGORY = "unrecognised category"
 
-TIMELINE_COLUMNS = ["transaction_id", TIME_COLUMN, "cc_num", "merchant", "category", "amt", "confidence_level"]
+TIMELINE_COLUMNS = [
+    "transaction_id", TIME_COLUMN, "cc_num", "merchant", "merchant_name", "category", "amt", "confidence_level",
+]
 SKIPPED_COLUMNS = ["transaction_id", "reason", "plaid_category"]
 
 
@@ -115,6 +117,8 @@ def adapt_transactions(transactions: list[dict[str, Any]]) -> AdaptedTransaction
     Each transaction is a dict in the shape Plaid returns. The timeline has one row per card
     purchase, sorted by date, and carries ``transaction_id`` through. Plaid's ``account_id`` stands
     in for the card number and the merchant's name groups history; neither is a model input.
+    ``merchant`` falls back to the raw description when Plaid names no merchant; ``merchant_name``
+    is Plaid's own name or missing, for the habit rule, which must not run on a raw description.
 
     The date is the day the purchase was authorised, or the day it posted when Plaid has no
     authorisation date. There is no time of day, so build history with ``to_the_day=True``.
@@ -146,6 +150,7 @@ def adapt_transactions(transactions: list[dict[str, Any]]) -> AdaptedTransaction
                 transaction.get("authorized_date") or transaction["date"],
                 transaction["account_id"],
                 transaction.get("merchant_name") or transaction.get("name"),
+                (transaction.get("merchant_name") or "").strip() or None,
                 category,
                 float(transaction["amount"]),
                 plaid_category.get("confidence_level"),

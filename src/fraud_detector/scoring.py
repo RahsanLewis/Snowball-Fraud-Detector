@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 from xgboost import XGBClassifier
 
+from fraud_detector.data import TIME_COLUMN
 from fraud_detector.features import (
     CLOCKS, DATE_ONLY_FEATURES, PERSONAL_FEATURES, build_base_features, build_personal_features,
 )
@@ -27,6 +28,11 @@ DATE_ONLY_MODEL_CLOCK = "to the day"
 
 MODEL_FILE, DETAILS_FILE = "model.json", "details.json"
 SCORE_COLUMNS = ["transaction_id", "score", "alert", "not_enough_history"]
+
+# The habit rule: no alert on a purchase like the ones the user already makes at that merchant.
+HABIT_MIN_DAYS = 3  # earlier days with a similar purchase at the same merchant
+HABIT_AMOUNT_RANGE = 0.5  # similar: within this share of the purchase's amount, either way
+HABIT_MAX_AMOUNT = 100.0  # dollars; a larger purchase can always alert
 
 
 @dataclass(frozen=True)
@@ -88,16 +94,44 @@ def score_timeline(timeline: pd.DataFrame, saved: SavedModel) -> pd.DataFrame:
     )
 
 
+def matches_habit(timeline: pd.DataFrame, candidates: np.ndarray) -> np.ndarray:
+    """Which of the ``candidates`` (a yes/no per row) are purchases the user makes habitually.
+
+    ``timeline`` holds one user's purchases on all their cards. A purchase matches when it is at most
+    HABIT_MAX_AMOUNT and the user paid the same ``merchant_name`` similar amounts on at least
+    HABIT_MIN_DAYS different earlier days. Visits at other amounts, such as fuel at a station where
+    the user buys lunch, neither count nor cancel the habit. Without a merchant name nothing matches.
+    """
+    matches = np.zeros(len(timeline), dtype=bool)
+    amount, name = timeline["amt"].to_numpy(), timeline["merchant_name"]
+    day = timeline[TIME_COLUMN].dt.floor("D").to_numpy()
+    rows_at = timeline.groupby("merchant_name").indices  # leaves out rows with no name
+    for row in np.flatnonzero(candidates & name.notna().to_numpy() & (amount <= HABIT_MAX_AMOUNT)):
+        visits = rows_at[name.iloc[row]]
+        # The tiny margin keeps an amount exactly on the limit inside it despite rounding.
+        similar = np.abs(amount[visits] - amount[row]) <= HABIT_AMOUNT_RANGE * amount[row] + 1e-9
+        matches[row] = len(np.unique(day[visits[similar & (day[visits] < day[row])]])) >= HABIT_MIN_DAYS
+    return matches
+
+
 def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedModel) -> pd.DataFrame:
     """A fraud score and an alert yes/no for each card purchase among a user's Plaid transactions.
 
     Pass the user's whole transaction history, not only the new ones: a purchase is judged against
     the earlier purchases on the same account. With none on an earlier day it is scored but never an
-    alert, and ``not_enough_history`` is true. Transactions the adapter skips get no row. Rows are
-    oldest first.
+    alert, and ``not_enough_history`` is true.
+
+    The habit rule then stops alerts on purchases that match the user's habit at that merchant, on
+    any of their cards (see ``matches_habit``). ``habit_rule_applied`` is true only where it stopped
+    an alert; the score is unchanged.
+
+    Transactions the adapter skips get no row. Rows are oldest first.
 
     An alert says the purchase was flagged, never that it is fraud.
     """
     if saved.clock not in (None, DATE_ONLY_MODEL_CLOCK):
         raise ValueError("Plaid transactions carry a date only, so the model's history must be built to the day.")
-    return score_timeline(adapt_transactions(transactions).timeline, saved)
+    timeline = adapt_transactions(transactions).timeline
+    scored = score_timeline(timeline, saved)
+    stopped = matches_habit(timeline, scored["alert"].to_numpy())
+    return scored.assign(alert=scored["alert"] & ~stopped, habit_rule_applied=stopped)
