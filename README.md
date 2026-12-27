@@ -94,7 +94,20 @@ Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-trai
 
 ## Limits
 
-The models were trained on card purchases, so the Plaid adapter passes on card purchases only. It has been tested on made-up transactions, not on real Plaid data.
+The models were trained on card purchases, so the Plaid adapter passes on card purchases only.
+
+### Tested on one person's real data
+
+The automated tests use made-up transactions. The Plaid adapter, category mapping and saved model have also been run on one person's real card data:
+
+- **Before the two rules below:** 5 alerts out of 217 purchases, all false.
+- **After them:** 0 alerts out of 222 purchases.
+
+This is one user with no known fraud. It shows fewer false alerts, not that the system catches real fraud, and the rules were designed after seeing those false alerts.
+
+### Spending bursts are mostly missed
+
+In made-up tests of a burst of six purchases over two days, by 50 users with six months of history, four of the six never alerted. Every burst raised at least one alert, from its large grocery or online purchase. The two rules below did not cause the misses: the model scored those purchases low.
 
 ### No alerts on a card's first day
 
