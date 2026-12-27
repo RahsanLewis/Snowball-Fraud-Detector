@@ -300,8 +300,8 @@ def test_explain_agrees_with_score_including_both_alert_rules(saved, tmp_path, m
     # Visit 1 has no history and visit 4 is a habit.
     assert [answer["status"] for answer in answers] == ["not_an_alert", "explained", "explained", "not_an_alert"]
     # This model has no reason to flag them, so both are the template, each about its own visit.
-    assert answers[1]["alert_text"].startswith("A $12.00 in-store grocery charge on Monday 2 March 2026")
-    assert answers[2]["alert_text"].startswith("A $13.00 in-store grocery charge on Tuesday 3 March 2026")
+    assert answers[1]["alert_text"].startswith("A $12.00 in-store grocery charge on Monday, March 2, 2026")
+    assert answers[2]["alert_text"].startswith("A $13.00 in-store grocery charge on Tuesday, March 3, 2026")
 
 
 @pytest.mark.parametrize("broken", [
@@ -319,7 +319,7 @@ def test_the_template_is_returned_when_the_llm_cannot_be_used(model_dir, monkeyp
     with TestClient(create_app(model_dir, broken)) as test_client:
         answer = explained_large(test_client)
     assert answer["written_by"] == "template"
-    assert answer["alert_text"].startswith("A $950.00 in-store shopping charge on Monday 9 March 2026 was flagged")
+    assert answer["alert_text"].startswith("A $950.00 in-store shopping charge on Monday, March 9, 2026 was flagged")
     assert answer["reasons"]
     assert "ZANZIBAR" not in str(answer) and "73" not in answer["alert_text"]
 

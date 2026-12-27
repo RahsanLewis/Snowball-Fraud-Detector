@@ -46,7 +46,7 @@ REASONS = [
 
 
 CLEAN_REVIEW = '{"not_on_the_list": []}'
-GOOD_ALERT = "We flagged a $977.01 online shopping charge on 21 June 2020. It is 8.3 times your average."
+GOOD_ALERT = "We flagged a $977.01 online shopping charge on June 21, 2020. It is 8.3 times your average."
 
 
 def reply(text, stop_reason="end_turn"):
@@ -127,7 +127,7 @@ def test_top_reasons_moves_on_when_a_feature_has_no_fact():
 def test_summary_leaves_the_time_out_when_the_bank_gives_none():
     when = datetime(2020, 6, 21, 23, 5)
     assert transaction_summary(977.01, "shopping_net", when, False) == (
-        "A $977.01 online shopping charge on Sunday 21 June 2020")
+        "A $977.01 online shopping charge on Sunday, June 21, 2020")
     assert SUMMARY.endswith("in the 11 PM hour")
 
 
@@ -215,7 +215,7 @@ def test_planted_reasons_are_put_before_the_closing_sentence_and_checked():
          "trans_date_trans_time": [pd.Timestamp("2020-06-21 23:05")]},
         index=[7],
     )
-    alert_text = f"{GOOD_ALERT} Please check whether you recognise it."
+    alert_text = f"{GOOD_ALERT} Please check whether you recognize it."
     written = write_alerts(timeline, [7], {7: REASONS}, time_known=True, model="with hour",
                            client=FakeClient(alert_text, CLEAN_REVIEW))
     assert written[0]["summary"] == SUMMARY and written[0]["is_fraud"] == 1
@@ -234,7 +234,7 @@ def test_planted_reasons_are_put_before_the_closing_sentence_and_checked():
 
 
 def test_a_reason_without_on_this_card_is_planted_and_checked():
-    alert = explanations.Alert(f"{GOOD_ALERT} Please check whether you recognise it.", "llm", REASONS)
+    alert = explanations.Alert(f"{GOOD_ALERT} Please check whether you recognize it.", "llm", REASONS)
     template = explanations.Alert("Template.", "template", REASONS)
     written = [{"model": "date only", "summary": SUMMARY, "alert": a} for a in (alert, template, alert)]
     broad = ["You have not paid this merchant before.", "The amount is 8.3 times your average earlier purchase."]
