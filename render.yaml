@@ -1,0 +1,20 @@
+# Render Blueprint for the public demo API. See "Public demo API" in README.md.
+services:
+  - type: web
+    name: snowball-fraud-demo
+    runtime: python
+    plan: free # 512 MB of memory, 0.1 CPU, sleeps after 15 minutes without requests
+    branch: main
+    autoDeployTrigger: "off" # deploy by hand from the Render dashboard
+    # The second command fails the build if this server scores differently from the Mac that trained the model.
+    buildCommand: pip install -r requirements-demo.txt && python scripts/check_demo_scores.py
+    # One worker, because the rate limits are counted in memory. No access log, so visitors are not logged.
+    startCommand: >-
+      uvicorn fraud_detector.demo_api:create_demo_app --factory --host 0.0.0.0 --port $PORT
+      --workers 1 --no-access-log --proxy-headers --forwarded-allow-ips '*'
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.2" # Render's default is newer; this is the version the model was trained with
+      - key: OMP_NUM_THREADS
+        value: "1"

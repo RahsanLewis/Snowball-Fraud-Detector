@@ -3,8 +3,9 @@
 Usage:
     .venv/bin/python scripts/train_model.py
 
-Writes the model, its alert threshold and its feature list to models/base_personal_date_only/
-(ignored by git). The saved model is then loaded back and scored on the test file, and the script
+Writes the model, its alert threshold and its feature list to models/base_personal_date_only/.
+Those files are committed, because the public demo runs on them: see
+docs/adr/0002-commit-the-demo-model.md before committing a new model. The saved model is then loaded back and scored on the test file, and the script
 fails if those results differ from notebook 03's.
 """
 

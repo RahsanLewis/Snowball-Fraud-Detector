@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small API can score a user's Plaid transactions and explain the alerts; the API runs locally only and is not deployed. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small API can score a user's Plaid transactions and explain the alerts; the API runs locally only and is not deployed. A separate public demo API scores one made-up purchase; it is ready for Render but not deployed. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -38,7 +38,7 @@ Known quirks:
 - **The Plaid adapter dates a transaction by `authorized_date`, falling back to `date`,** and names the merchant by `merchant_name`, falling back to `name`. `account_id` stands in for the card number. `transaction_id` is carried through. Its timeline has no time of day, so history is built on the "to the day" clock.
 - **A pending transaction is dropped when a posted one's `pending_transaction_id` points to it.** Plaid gives the two different ids, and keeping both would count one purchase twice in history.
 - **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it as notebook 03 does and saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`. The script loads the saved model back and fails unless its test results equal notebook 03's; when the notebook's numbers change, update the ones in the script.
-- **Saved models stay out of git.** `models/` is ignored; the training script reproduces it.
+- **Saved models stay out of git, except the one the public demo runs on.** `models/base_personal_date_only/` is committed; the rest of `models/` is ignored. See [docs/adr/0002-commit-the-demo-model.md](docs/adr/0002-commit-the-demo-model.md). After retraining on purpose, commit the new model together with `MODEL_SHA256` in `demo_api.py` and the output of `scripts/check_demo_scores.py --save`.
 - **Scoring takes a user's whole Plaid history, not only the new transactions.** History features are rebuilt from it on every call.
 - **No alert without history.** A purchase on a card (`account_id`) with no purchase on an earlier day keeps its score but is never an alert, and `/score` marks it `not_enough_history`. The rule is in `score_timeline`, outside the model; the model and threshold are unchanged. The model learned "no history means fraud" from the fraud-only cards: all 390 zero-history frauds in the train file are on them.
   - Cost on validation, same threshold: recall 71.5% to 66.3%, precision 90.1% to 89.4%. All 59 lost catches are on fraud-only cards, and no false alert is removed there.
@@ -56,6 +56,12 @@ Known quirks:
   - More than 5 ids is a 422 before any scoring.
   - Alerts are written in parallel within 30 seconds in total (`LLM_SECONDS`), with no SDK retries. Once time is up, no new LLM request starts, so an alert still being written is never sent for review. Late alerts, any LLM failure and missing credentials all give the template.
   - The response says `llm` or `template` but not why, because the reason can quote rejected text.
+- **The public demo is a separate app**, `create_demo_app` in `demo_api.py`, with only `GET /health` and `POST /demo/score`. It must never import `anthropic`, `api.py` or `explanations.py`, need a secret, take free text, log what visitors send, or call a purchase fraud. `tests/test_demo_api.py` checks this; keep it passing.
+  - It scores with `score_plaid_transactions`, so the model and both alert rules are the real ones. Reasons are returned for alerts and when the habit rule stopped one; the template text for alerts only.
+  - The shopper in `demo_shopper.py` is invented from scratch. Never base it on real purchases. Changing it changes the scores, so run `scripts/check_demo_scores.py --save` afterwards.
+  - Limits: $1 to $1,000, 1 KB, 10 requests a minute per visitor and 60 in all, counted in memory by one worker. `/health` and CORS preflights never count. A 429 carries `Retry-After`, exposed through CORS.
+  - `requirements-demo.txt` is the server's package list. Keep its versions equal to `requirements.txt`; a test compares them.
+  - Render's build runs `scripts/check_demo_scores.py` and fails if the server's scores differ from the Mac's.
 - **Facts about history say "on this card".** History is kept per `account_id`, and a user may have other cards, so "You have not paid this merchant before" can be false. Both prompts require the words, and the reason check must reject an alert that drops them.
 - **The adapter's automated tests use made-up transactions only.** They are in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
 - **The base model is transaction-only.** Anything that depends on a cardholder's history belongs to the personal layer.
@@ -133,7 +139,8 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.
-- Where the API is deployed, and what serves HTTPS in front of it. It has one shared key, no rate limit and no per-user access control.
+- Whether Render passes on visitors' addresses in a way that cannot be faked. If not, only the demo's overall limit holds.
+- Where the main API is deployed, and what serves HTTPS in front of it. It has one shared key, no rate limit and no per-user access control.
 - The API is stateless: the caller sends a user's full history on every request. Whether it should keep history itself is undecided.
 - Should alerts name the merchant? It is not a model input and is not sent to the LLM today.
 - Is Opus needed for a few sentences per alert, or would a smaller model pass the check as often?
@@ -148,13 +155,17 @@ src/fraud_detector/
   features.py      base model features, personal layer features and their two checks
   training.py      time split, Dataset, XGBoost settings
   evaluation.py    threshold for a precision floor, result rows, fraud-only cards, ablation
-  explanations.py  reasons, alert prompt, checks, template, Plaid alerts for the API, planted-reason tests
+  reasons.py       top reasons as facts, and the template alert; never imports the LLM package
+  explanations.py  alert prompt, checks, Plaid alerts for the API, planted-reason tests
   plaid.py         Plaid adapter: category mapping, skipped transactions, timeline
   scoring.py       save and load a model with its threshold and features, score Plaid transactions
   api.py           scoring API: POST /score, POST /explain, GET /health
+  demo_api.py      public demo API: POST /demo/score, GET /health
+  demo_shopper.py  the demo's invented shopper and history
   plots.py         precision-recall, confusion matrix and gain charts
 notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
-models/          saved models (ignored)
-scripts/         download_data.py, train_model.py
+models/          saved models (ignored, except base_personal_date_only)
+scripts/         download_data.py, train_model.py, check_demo_scores.py
+render.yaml      Render setup for the demo; installs requirements-demo.txt
 tests/           run with .venv/bin/python -m pytest
 ```

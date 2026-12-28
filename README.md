@@ -30,10 +30,13 @@ The notebooks only show results. The logic is in the `fraud_detector` package un
 - `features.py`: base model features, personal layer features, and the checks that no history feature sees the present or the future.
 - `training.py`: the time split and the XGBoost settings.
 - `evaluation.py`: alert threshold for a precision floor, precision, recall and PR AUC.
-- `explanations.py`: top reasons, the LLM alert, its two checks and the template fallback.
+- `reasons.py`: top reasons as plain facts, and the template alert. No LLM.
+- `explanations.py`: the LLM alert, its two checks and the fallback to the template.
 - `plaid.py`: Plaid adapter. Turns Plaid transactions into the timeline the features read, and skips what is not a card purchase.
 - `scoring.py`: save and load a trained model with its alert threshold and feature list, and score Plaid transactions.
 - `api.py`: scoring API, a small FastAPI app that scores a user's Plaid transactions and explains the alerts.
+- `demo_api.py`: public demo API, a separate app that scores one made-up purchase.
+- `demo_shopper.py`: the demo's invented shopper and their purchase history.
 - `plots.py`: charts shared by the notebooks.
 
 Run the tests with `.venv/bin/python -m pytest`.
@@ -44,14 +47,13 @@ To save a model that can score Plaid transactions:
 .venv/bin/python scripts/train_model.py
 ```
 
-It trains the date-only base model plus personal layer as notebook 03 does, saves the model, its alert threshold and its feature list to `models/base_personal_date_only/` (ignored by git), and fails if the saved model's test results differ from notebook 03's. `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
+It trains the date-only base model plus personal layer as notebook 03 does, saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`, and fails if the saved model's test results differ from notebook 03's. That one model is committed to git because the [public demo](#public-demo-api) runs on it, so a fresh clone already has it and retraining changes tracked files. `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
 
 ## Scoring API
 
 A small FastAPI app that scores one user's Plaid transactions with the saved model.
 
 ```bash
-.venv/bin/python scripts/train_model.py     # once, to save the model
 cp .env.example .env                        # then set FRAUD_API_KEY in .env to a long random string
 set -a && source .env && set +a
 .venv/bin/uvicorn fraud_detector.api:create_app --factory --port 8000
@@ -122,6 +124,66 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 `scripts/download_data.py` fetches the [Sparkov fraud dataset](https://www.kaggle.com/datasets/kartik2112/fraud-detection) from Kaggle into `data/raw/` (about 500 MB, ignored by git). No Kaggle login was needed when this was written; if Kaggle asks for one, save an API token under `~/.kaggle/`.
 
 Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-train-on-sparkov-dataset.md).
+
+## Public demo API
+
+A second, separate app that lets anyone score one made-up purchase with the real saved model. It is `demo_api.py`, has only the two routes below, needs no key or other secret, and never calls an LLM. `/score` and `/explain` do not exist on it. It is not deployed yet.
+
+```bash
+.venv/bin/uvicorn fraud_detector.demo_api:create_demo_app --factory --no-access-log --port 8001
+curl -s localhost:8001/demo/score -H "Content-Type: application/json" \
+  -d '{"amount": 9, "category": "gas", "channel": "in store", "used_before": true}'
+```
+
+- `GET /health` says whether the model is loaded.
+- `POST /demo/score` takes exactly four fields:
+  - `amount`: $1 to $1,000.
+  - `category`: `groceries`, `restaurants`, `gas`, `shopping`, `entertainment` or `travel`.
+  - `channel`: `online` or `in store`.
+  - `used_before`: whether the shopper has bought from this merchant before.
+
+It returns `score`, `threshold`, `alert`, `not_enough_history`, `habit_rule_applied`, `reasons` and `alert_text`. Reasons are given for an alert, and when the habit rule stopped one. `alert_text` is the template, for alerts only.
+
+The purchase is judged against six months of history of an invented shopper, in `demo_shopper.py`. The shopper was made up from scratch and is based on no real person's purchases. The history and purchase date are fixed, so the same choices always give the same score.
+
+**Limits:** 10 scoring requests a minute per visitor, 60 a minute for everyone together, and 1 KB per request. Over the rate limit the answer is a 429 with a `Retry-After` header in seconds, which the demo site can read. `/health` and the browser's CORS preflight requests never count. The counts are in memory, so they reset when the server restarts.
+
+**Privacy:** what visitors send is never logged or saved. Their addresses are held in memory only to count requests.
+
+**CORS** lets browsers call it from the demo site, and from `localhost` and `127.0.0.1` on any port over http or https. It does not stop calls made outside a browser; the limits are for those.
+
+### What visitors may find odd
+
+These come from the model and its simulated training data, and the demo does not hide them:
+
+- **A larger amount can score lower.** A $400 in-store grocery purchase alerts, and a $1,000 one does not.
+- **Some categories never alerted** in a check of 12 amounts from $1 to $1,000: restaurants, entertainment, travel and in-store shopping.
+- **Small gas station charges alert**, as described in [No alerts on a user's habits](#no-alerts-on-a-users-habits). At the shopper's usual station the habit rule stops most of them.
+- **Having used the merchant before barely changes the score**, and often raises it slightly. Its clearest effect is through the habit rule.
+- **Online or in store changes the category only for groceries and shopping.** Elsewhere it only picks which merchant the shopper used before.
+- **`not_enough_history` is always false**, because the shopper has a history.
+
+### Deploying it on Render
+
+`render.yaml` describes the service: free plan (512 MB of memory, 0.1 CPU), Python 3.13.2, one worker. The server installs `requirements-demo.txt`, not `requirements.txt`. The model comes with the repository, so nothing is trained or downloaded there; see [docs/adr/0002-commit-the-demo-model.md](docs/adr/0002-commit-the-demo-model.md).
+
+1. Merge this code to `main`, then sign in to Render and choose **New > Blueprint**.
+2. Connect this repository. Render reads `render.yaml`. Check that the plan says Free, then apply it. There are no secrets to enter.
+3. Watch the build. It ends by scoring eight example purchases, and fails if any result differs from the Mac that trained the model.
+4. Check the live service from your own machine:
+
+   ```bash
+   .venv/bin/python scripts/check_demo_scores.py --url https://YOUR-SERVICE.onrender.com
+   ```
+
+5. Check that visitors are told apart. Render does not document how it passes on their addresses. Send 11 scoring requests within a minute from one connection until you get a 429, then send one from another, such as a phone off Wi-Fi. If that also gets a 429, visitors share one limit and `visitor_of` in `demo_api.py` needs changing.
+6. Point the demo site at the service's URL.
+
+Later deploys are manual: **Manual Deploy** in the Render dashboard.
+
+The free plan sleeps after 15 minutes without requests, and Render says waking takes about a minute. The demo site should call `/health` when its page opens and show that the server is waking up.
+
+After retraining the model on purpose, update `MODEL_SHA256` in `demo_api.py`, run `scripts/check_demo_scores.py --save`, and commit both with the new model.
 
 ## Limits
 

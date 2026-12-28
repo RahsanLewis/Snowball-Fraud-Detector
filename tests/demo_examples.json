@@ -1,0 +1,122 @@
+[
+  {
+    "purchase": {
+      "amount": 40.0,
+      "category": "groceries",
+      "channel": "in store",
+      "used_before": true
+    },
+    "expected": {
+      "score": 0.000156636509927921,
+      "threshold": 0.36299726366996765,
+      "alert": false,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 400.0,
+      "category": "groceries",
+      "channel": "in store",
+      "used_before": false
+    },
+    "expected": {
+      "score": 0.9859426617622375,
+      "threshold": 0.36299726366996765,
+      "alert": true,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 700.0,
+      "category": "groceries",
+      "channel": "online",
+      "used_before": true
+    },
+    "expected": {
+      "score": 0.5823938250541687,
+      "threshold": 0.36299726366996765,
+      "alert": true,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 80.0,
+      "category": "restaurants",
+      "channel": "in store",
+      "used_before": false
+    },
+    "expected": {
+      "score": 0.0016957104671746492,
+      "threshold": 0.36299726366996765,
+      "alert": false,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 9.0,
+      "category": "gas",
+      "channel": "in store",
+      "used_before": true
+    },
+    "expected": {
+      "score": 0.7896096110343933,
+      "threshold": 0.36299726366996765,
+      "alert": false,
+      "not_enough_history": false,
+      "habit_rule_applied": true
+    }
+  },
+  {
+    "purchase": {
+      "amount": 9.0,
+      "category": "gas",
+      "channel": "in store",
+      "used_before": false
+    },
+    "expected": {
+      "score": 0.72353196144104,
+      "threshold": 0.36299726366996765,
+      "alert": true,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 700.0,
+      "category": "shopping",
+      "channel": "online",
+      "used_before": false
+    },
+    "expected": {
+      "score": 0.4013833999633789,
+      "threshold": 0.36299726366996765,
+      "alert": true,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 250.0,
+      "category": "travel",
+      "channel": "online",
+      "used_before": true
+    },
+    "expected": {
+      "score": 0.0020759226754307747,
+      "threshold": 0.36299726366996765,
+      "alert": false,
+      "not_enough_history": false,
+      "habit_rule_applied": false
+    }
+  }
+]

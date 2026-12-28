@@ -1,0 +1,17 @@
+# Only what the public demo API needs (src/fraud_detector/demo_api.py). Versions match requirements.txt.
+# There is no LLM package here on purpose: the demo never calls an LLM.
+pandas==3.1.2
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.10.0
+fastapi==0.168.4
+pydantic==2.14.4
+starlette==1.11.2
+uvicorn==0.58.0
+
+# The same XGBoost without GPU support: a 6 MB download instead of 62 MB plus an Nvidia package.
+xgboost-cpu==3.5.0; sys_platform == "linux"
+xgboost==3.5.0; sys_platform != "linux"
+
+# This project itself. Editable, so the saved model is found in models/.
+-e .

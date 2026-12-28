@@ -1,0 +1,38 @@
+{
+  "features": [
+    "amount",
+    "category",
+    "payment_channel",
+    "day_of_week",
+    "is_weekend",
+    "day_of_month",
+    "history_count",
+    "amount_vs_usual",
+    "amount_zscore",
+    "amount_vs_max",
+    "amount_vs_usual_in_category",
+    "is_new_merchant",
+    "merchant_count",
+    "is_new_category",
+    "category_share",
+    "spend_1d",
+    "count_1d",
+    "spend_7d",
+    "spend_1d_vs_usual",
+    "days_since_last"
+  ],
+  "clock": "to the day",
+  "threshold": 0.36299726366996765,
+  "results": {
+    "precision floor": 0.9,
+    "PR AUC": 0.822461,
+    "threshold": 0.362997,
+    "validation precision": 0.901001,
+    "validation recall": 0.714916,
+    "precision @ floor": 0.889809,
+    "recall @ floor": 0.651282,
+    "alerts @ floor": 1570.0,
+    "true alerts @ floor": 1397.0,
+    "false alerts @ floor": 173.0
+  }
+}

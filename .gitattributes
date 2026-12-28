@@ -1,2 +1,5 @@
 # Keep notebooks out of GitHub's language statistics, so the repository shows as Python.
 *.ipynb linguist-documentation
+
+# The demo checks the saved model's SHA-256, so git must never change its line endings.
+models/** -text linguist-generated
