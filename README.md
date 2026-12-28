@@ -3,7 +3,8 @@ Real time fraud detection for Snowball users. An ML model trained on card transa
 
 ## See it in action
 
-- [Demo](https://snowball-demo-navy.vercel.app/demo): this detector's saved output on made-up purchases, not a live run.
+- [Try a purchase](https://snowball-demo-navy.vercel.app/demo/alerts/try-a-purchase): make up a purchase and the real model scores it live. It runs on Render's free plan, which can take about a minute to wake up.
+- [Demo](https://snowball-demo-navy.vercel.app/demo): the Snowball app with made-up data. The alerts already in it are this detector's saved output, not a live run.
 - [Snowball Debt Payoff](https://github.com/RahsanLewis/Snowball-Debt-Payoff): the app this detector is built for.
 
 ## Getting started
@@ -51,7 +52,7 @@ It trains the date-only base model plus personal layer as notebook 03 does, save
 
 ## Scoring API
 
-A small FastAPI app that scores one user's Plaid transactions with the saved model.
+A small FastAPI app that scores one user's Plaid transactions with the saved model. It runs locally only: `/score` and `/explain` are not public. The only public API is the separate [demo](#public-demo-api).
 
 ```bash
 cp .env.example .env                        # then set FRAUD_API_KEY in .env to a long random string
@@ -129,7 +130,11 @@ Why this dataset: [docs/adr/0001-train-on-sparkov-dataset.md](docs/adr/0001-trai
 
 ## Public demo API
 
-A second, separate app that lets anyone score one made-up purchase with the real saved model. It is `demo_api.py`, has only the two routes below, needs no key or other secret, and never calls an LLM. `/score` and `/explain` do not exist on it. It is not deployed yet.
+A second, separate app that lets anyone score one made-up purchase with the real saved model. It is `demo_api.py`, has only the two routes below, needs no key or other secret, and never calls an LLM. `/score` and `/explain` do not exist on it.
+
+It is deployed on Render's free plan, and the demo site's [Try a purchase](https://snowball-demo-navy.vercel.app/demo/alerts/try-a-purchase) page calls it. The server sleeps when unused and can take about a minute to wake up. The other alerts in the demo are saved output and do not come from it.
+
+To run it on your own machine:
 
 ```bash
 .venv/bin/uvicorn fraud_detector.demo_api:create_demo_app --factory --no-access-log --port 8001
@@ -166,11 +171,13 @@ These come from the model and its simulated training data, and the demo does not
 - **Online or in store changes the category only for groceries and shopping.** Elsewhere it only picks which merchant the shopper used before.
 - **`not_enough_history` is always false**, because the shopper has a history.
 
-### Deploying it on Render
+### How it is deployed on Render
 
-`render.yaml` describes the service: free plan (512 MB of memory, 0.1 CPU), Python 3.13.2, one worker. The server installs `requirements-demo.txt`, not `requirements.txt`. The model comes with the repository, so nothing is trained or downloaded there; see [docs/adr/0002-commit-the-demo-model.md](docs/adr/0002-commit-the-demo-model.md).
+The demo API is already deployed. `render.yaml` describes the service: free plan (512 MB of memory, 0.1 CPU), Python 3.13.2, one worker. The server installs `requirements-demo.txt`, not `requirements.txt`. The model comes with the repository, so nothing is trained or downloaded there; see [docs/adr/0002-commit-the-demo-model.md](docs/adr/0002-commit-the-demo-model.md).
 
-1. Merge this code to `main`, then sign in to Render and choose **New > Blueprint**.
+To set it up again from scratch:
+
+1. Sign in to Render and choose **New > Blueprint**.
 2. Connect this repository. Render reads `render.yaml`. Check that the plan says Free, then apply it. There are no secrets to enter.
 3. Watch the build. It ends by scoring nine example purchases, and fails if any result differs from the Mac that trained the model.
 4. Check the live service from your own machine:
@@ -182,9 +189,9 @@ These come from the model and its simulated training data, and the demo does not
 5. Check that visitors are told apart. Render does not document how it passes on their addresses. Send 11 scoring requests within a minute from one connection until you get a 429, then send one from another, such as a phone off Wi-Fi. If that also gets a 429, visitors share one limit and `visitor_of` in `demo_api.py` needs changing.
 6. Point the demo site at the service's URL.
 
-Later deploys are manual: **Manual Deploy** in the Render dashboard.
+Merging to `main` does not update the live server. Later deploys are manual: **Manual Deploy** in the Render dashboard.
 
-The free plan sleeps after 15 minutes without requests, and Render says waking takes about a minute. The demo site should call `/health` when its page opens and show that the server is waking up.
+The free plan sleeps after 15 minutes without requests, and Render says waking takes about a minute. The demo site calls `/health` when it opens and shows that the server is waking up.
 
 After retraining the model on purpose, update `MODEL_SHA256` in `demo_api.py`, run `scripts/check_demo_scores.py --save`, and commit both with the new model.
 

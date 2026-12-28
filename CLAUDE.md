@@ -8,7 +8,7 @@ Real-time fraud detection for users of the Snowball debt app. Three parts are pl
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
 3. **LLM explanations**: explains every alert in plain language.
 
-The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small API can score a user's Plaid transactions and explain the alerts; the API runs locally only and is not deployed. A separate public demo API scores one made-up purchase; it is ready for Render but not deployed. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
+The base model and a first personal layer have been measured in notebooks, and a first explanation layer is built. A Plaid adapter, a saved date-only model and a small API can score a user's Plaid transactions and explain the alerts; the API runs locally only and is not deployed, so `/score` and `/explain` are not public. A separate public demo API scores one made-up purchase; it is deployed on Render's free plan and used by the demo site's [Try a purchase](https://snowball-demo-navy.vercel.app/demo/alerts/try-a-purchase) page. The demo site's other alerts are saved output. All logic lives in the `fraud_detector` package under `src/`; the notebooks import it and show results. Terms are defined in [GLOSSARY.md](GLOSSARY.md); use them as written there.
 
 ## Dataset
 
@@ -67,6 +67,7 @@ Known quirks:
   - The shopper in `demo_shopper.py` is invented from scratch. Never base it on real purchases. Changing it changes the scores, so run `scripts/check_demo_scores.py --save` afterwards.
   - Limits: $1 to $1,000, 1 KB, 10 requests a minute per visitor and 60 in all, counted in memory by one worker. `/health` and CORS preflights never count. A 429 carries `Retry-After`, exposed through CORS.
   - `requirements-demo.txt` is the server's package list. Keep its versions equal to `requirements.txt`; a test compares them.
+  - Merging to `main` does not update the live server: deploys are started by hand in the Render dashboard.
   - Render's build runs `scripts/check_demo_scores.py` and fails if the server's scores differ from the Mac's.
 - **Facts about the model's history say "on this card".** History is kept per `account_id`, and a user may have other cards, so "You have not paid this merchant before" can be false. Both prompts require the words, and the reason check must reject an alert that drops them.
 - **The adapter's automated tests use made-up transactions only.** They are in `tests/test_plaid.py`, which also holds Plaid's full v2 category list. Keep it passing, and update the list when Plaid's changes.
@@ -147,7 +148,7 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.
 - Whether Render passes on visitors' addresses in a way that cannot be faked. If not, only the demo's overall limit holds.
-- Where the main API is deployed, and what serves HTTPS in front of it. It has one shared key, no rate limit and no per-user access control.
+- Where the main API will be deployed, and what will serve HTTPS in front of it. It has one shared key, no rate limit and no per-user access control.
 - The API is stateless: the caller sends a user's full history on every request. Whether it should keep history itself is undecided.
 - Should alerts name the merchant? It is not a model input and is not sent to the LLM today.
 - Is Opus needed for a few sentences per alert, or would a smaller model pass the check as often?
