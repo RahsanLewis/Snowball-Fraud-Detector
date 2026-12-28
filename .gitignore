@@ -225,5 +225,7 @@ __marimo__/
 # Datasets (re-fetch with scripts/download_data.py)
 data/
 
-# Saved models (rebuild with scripts/train_model.py)
-models/
+# Saved models (rebuild with scripts/train_model.py), except the one the public demo runs on.
+# See docs/adr/0002-commit-the-demo-model.md.
+models/*
+!models/base_personal_date_only/

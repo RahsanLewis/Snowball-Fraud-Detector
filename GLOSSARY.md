@@ -34,3 +34,7 @@ _Avoid_: Explanation, driver, SHAP value
 **Explanation layer**:
 The part of the system that turns an alert's top reasons into a short plain-English message, using an LLM that is given the reasons and nothing else.
 _Avoid_: LLM layer, narrator
+
+**Demo shopper**:
+The invented person whose made-up purchase history the public demo scores a visitor's purchase against. Based on no real person's purchases.
+_Avoid_: Test user, sample user
