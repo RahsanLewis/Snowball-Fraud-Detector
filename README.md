@@ -150,7 +150,7 @@ The purchase is judged against six months of history of an invented shopper, in 
 
 **Privacy:** what visitors send is never logged or saved. Their addresses are held in memory only to count requests.
 
-**CORS** lets browsers call it from the demo site and from `localhost` only. It does not stop calls made outside a browser; the limits are for those.
+**CORS** lets browsers call it from the demo site, and from `localhost` and `127.0.0.1` on any port over http or https. It does not stop calls made outside a browser; the limits are for those.
 
 ### What visitors may find odd
 

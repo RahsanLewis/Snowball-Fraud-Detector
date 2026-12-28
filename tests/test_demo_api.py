@@ -282,7 +282,15 @@ def test_addresses_of_one_ipv6_network_are_one_visitor():
 
 
 @pytest.mark.parametrize("origin, allowed", [
-    (DEMO_SITE, True), ("http://localhost:3000", True), ("http://127.0.0.1:5173", True),
+    (DEMO_SITE, True),
+    ("http://localhost:3000", True), ("http://127.0.0.1:5173", True), ("http://localhost", True),
+    ("https://127.0.0.1:3000", True), ("https://localhost:8443", True), ("https://localhost", True),
+    ("https://localhost.evil.com", False), ("https://localhost.evil.com:3000", False),
+    ("https://127.0.0.1.evil.com", False), ("https://127.0.0.1:3000.evil.com", False),
+    ("https://evil.com/https://localhost:3000", False), ("https://evil-localhost:3000", False),
+    ("https://localhost@evil.com", False), ("https://localhost:3000@evil.com", False),
+    ("https://127a0b0c1:3000", False), ("https://127.0.0.2:3000", False), ("https://localhost:port", False),
+    ("ftp://localhost:3000", False), ("httpss://localhost:3000", False), ("null", False),
     ("https://example.com", False), (DEMO_SITE + ".example.com", False), ("http://localhost.example.com", False),
     ("http://localhost:3000.example.com", False), ("https://other.vercel.app", False),
 ])

@@ -49,7 +49,7 @@ MODEL_SHA256 = {
 }
 
 DEMO_SITE = "https://snowball-demo-navy.vercel.app"
-LOCAL_DEVELOPMENT = r"http://(localhost|127\.0\.0\.1)(:\d+)?"  # any port
+LOCAL_DEVELOPMENT = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"  # any port; must match the whole origin
 
 SCORE_PATH = "/demo/score"
 MIN_AMOUNT, MAX_AMOUNT = 1.0, 1000.0  # dollars
