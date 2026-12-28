@@ -4,11 +4,12 @@ Run it with ``uvicorn fraud_detector.api:create_app --factory``.
 
 - ``POST /score`` takes one user's full list of Plaid transactions and returns a fraud score and
   an alert yes/no for each card purchase, whether the card had too little history to alert on,
-  whether the habit rule stopped an alert, plus the transactions that were skipped and why.
+  whether the habit rule stopped an alert, whether the large purchase rule raised one, plus the
+  transactions that were skipped and why.
 - ``POST /explain`` takes the same list plus up to MAX_EXPLAINED transaction ids, scores it again and
   returns a short alert text with its reasons for each of those ids that is an alert. This is the
   only endpoint that calls the LLM. When the LLM is down, slow or has no credentials the text is a
-  template built from the same reasons.
+  template built from the same reasons. Alerts raised by the large purchase rule always use the template.
 - ``GET /health`` says whether the model is loaded.
 
 The saved model is loaded once, at startup. ``/score`` and ``/explain`` need the secret key from the
@@ -105,6 +106,7 @@ class ScoredPurchase(BaseModel):
     alert: bool  # flagged for review; never a statement that it is fraud
     not_enough_history: bool  # no purchase on an earlier day on this account, so alert is always false
     habit_rule_applied: bool  # would have been an alert, but matches the user's habit at this merchant
+    large_purchase_rule_applied: bool  # this rule raised the alert; the model did not, so the score is low
 
 
 class SkippedTransaction(BaseModel):

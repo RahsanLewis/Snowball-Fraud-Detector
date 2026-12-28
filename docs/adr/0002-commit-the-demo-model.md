@@ -2,7 +2,7 @@
 
 The public demo API runs on a small free server that cannot hold the training data or train a model. The saved date-only model in `models/base_personal_date_only/` (2.35 MB) is therefore committed to git, and the server uses exactly those files. Every other saved model stays out of git.
 
-The demo checks the files' SHA-256 when it starts. The server's build also scores eight example purchases and fails unless the results match the ones saved on the Mac that trained the model.
+The demo checks the files' SHA-256 when it starts. The server's build also scores a set of example purchases and fails unless the results match the ones saved on the Mac that trained the model.
 
 ## Considered Options
 

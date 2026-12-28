@@ -17,7 +17,8 @@ from fraud_detector.scoring import (
 )
 from fraud_detector.training import make_dataset, train_model
 
-PLAID_SCORE_COLUMNS = ["transaction_id", "score", "alert", "not_enough_history", "habit_rule_applied"]
+PLAID_SCORE_COLUMNS = ["transaction_id", "score", "alert", "not_enough_history", "habit_rule_applied",
+                      "large_purchase_rule_applied"]
 
 
 def plaid_purchase(transaction_id: str, amount: float, date: str, **fields) -> dict:
@@ -255,3 +256,104 @@ def test_a_new_card_says_not_enough_history_rather_than_habit(alerts_on_everythi
 def test_the_field_is_false_when_the_score_would_not_have_alerted(saved):
     result = judge(lunches(*THREE_DAYS), replace(saved, threshold=2.0))
     assert not result["alert"] and not result["habit_rule_applied"]
+
+
+# --- The large purchase rule ---
+
+
+@pytest.fixture
+def never_alerts(saved) -> SavedModel:
+    """With a threshold no score can reach, only the large purchase rule can raise an alert."""
+    return replace(saved, threshold=2.0)
+
+
+# The user's largest earlier purchase is $300, and their first was on 2026-01-01.
+EARLIER = [
+    plaid_purchase("first", 40.0, "2026-01-01"),
+    plaid_purchase("largest", 300.0, "2026-02-01", merchant_name="Sofa Store"),
+    plaid_purchase("usual", 45.0, "2026-04-01"),
+]
+
+
+def judge_large(saved: SavedModel, amount: float = 600.0, date: str = "2026-04-10",
+                earlier: list[dict] = EARLIER, **fields) -> pd.Series:
+    """The result for a purchase at a merchant new to the user, after ``earlier``."""
+    this = plaid_purchase("this", amount, date, **({"merchant_name": "Unknown Store"} | fields))
+    return score_plaid_transactions([*earlier, this], saved).set_index("transaction_id").loc["this"]
+
+
+def assert_raised(result: pd.Series) -> None:
+    assert result["alert"] and result["large_purchase_rule_applied"] and not result["habit_rule_applied"]
+
+
+def assert_quiet(result: pd.Series) -> None:
+    assert not result["alert"] and not result["large_purchase_rule_applied"]
+
+
+def test_a_far_larger_purchase_at_a_new_merchant_alerts_and_keeps_its_score(never_alerts, alerts_on_everything):
+    result = judge_large(never_alerts)
+    assert_raised(result)
+    assert result["score"] < never_alerts.threshold
+    assert result["score"] == judge_large(alerts_on_everything)["score"]
+
+
+def test_the_large_purchase_field_is_false_when_the_model_alerted_anyway(alerts_on_everything):
+    result = judge_large(alerts_on_everything)
+    assert result["alert"] and not result["large_purchase_rule_applied"]
+
+
+@pytest.mark.parametrize(("amount", "raised"), [(599.99, False), (600.0, True)])
+def test_the_amount_must_be_twice_the_largest_earlier_purchase(never_alerts, amount, raised):
+    (assert_raised if raised else assert_quiet)(judge_large(never_alerts, amount))
+
+
+@pytest.mark.parametrize(("amount", "raised"), [(499.99, False), (500.0, True)])
+def test_the_amount_must_be_at_least_500_dollars(never_alerts, amount, raised):
+    small = [plaid_purchase("first", 40.0, "2026-01-01")]
+    (assert_raised if raised else assert_quiet)(judge_large(never_alerts, amount, earlier=small))
+
+
+@pytest.mark.parametrize(("date", "raised"), [("2026-03-01", False), ("2026-03-02", True)])
+def test_the_rule_waits_for_60_days_of_history(never_alerts, date, raised):
+    (assert_raised if raised else assert_quiet)(judge_large(never_alerts, date=date, earlier=EARLIER[:2]))
+
+
+def test_a_merchant_the_user_paid_before_on_any_card_is_not_new(never_alerts):
+    for card in ("account A", "account B"):
+        visit = plaid_purchase("visit", 5.0, "2026-03-20", merchant_name="Unknown Store", account_id=card)
+        assert_quiet(judge_large(never_alerts, earlier=[*EARLIER, visit]))
+
+
+def test_the_largest_purchase_and_the_wait_count_every_card(never_alerts):
+    other_card = [purchase | {"account_id": "account B"} for purchase in EARLIER[:2]]
+    assert_raised(judge_large(never_alerts, 600.0, earlier=[*other_card, EARLIER[2]]))
+    assert_quiet(judge_large(never_alerts, 599.99, earlier=[*other_card, EARLIER[2]]))
+
+
+def test_purchases_on_the_same_day_or_later_are_not_earlier(never_alerts):
+    others = [plaid_purchase(f"other {day}", 5000.0, day, merchant_name="Unknown Store")
+              for day in ("2026-04-10", "2026-04-11")]
+    assert_raised(judge_large(never_alerts, earlier=[*EARLIER, *others]))
+
+
+@pytest.mark.parametrize("missing", [None, "", "  "])
+def test_without_a_merchant_name_the_large_purchase_rule_never_applies(never_alerts, missing):
+    assert_quiet(judge_large(never_alerts, 5000.0, merchant_name=missing, name="UNKNOWN STORE #1"))
+
+
+def test_a_category_the_user_never_bought_in_is_judged_like_any_other(never_alerts):
+    travel = {"primary": "TRAVEL", "detailed": "TRAVEL_FLIGHTS"}
+    assert_raised(judge_large(never_alerts, 600.0, personal_finance_category=travel))
+    assert_quiet(judge_large(never_alerts, 599.99, personal_finance_category=travel))
+
+
+def test_a_new_card_gets_no_large_purchase_alert(never_alerts):
+    result = judge_large(never_alerts, 5000.0, account_id="new card")
+    assert result["not_enough_history"]
+    assert_quiet(result)
+
+
+def test_skipped_transactions_do_not_raise_the_largest_purchase(never_alerts):
+    rent = plaid_purchase("rent", 2000.0, "2026-03-01", personal_finance_category={
+        "primary": "RENT_AND_UTILITIES", "detailed": "RENT_AND_UTILITIES_RENT"})
+    assert_raised(judge_large(never_alerts, earlier=[*EARLIER, rent]))

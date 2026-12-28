@@ -78,13 +78,15 @@ curl -s localhost:8000/score -H "X-API-Key: $FRAUD_API_KEY" -H "Content-Type: ap
 ```
 
 ```json
-{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false, "not_enough_history": true, "habit_rule_applied": false}],
+{"purchases": [{"transaction_id": "t1", "score": 0.0019, "alert": false, "not_enough_history": true, "habit_rule_applied": false, "large_purchase_rule_applied": false}],
  "skipped": [{"transaction_id": "t2", "reason": "rent"}]}
 ```
 
 `not_enough_history` is true when the account has no purchase on an earlier day in the request. The score is still returned, but `alert` is always false. See [No alerts on a card's first day](#no-alerts-on-a-cards-first-day).
 
 `habit_rule_applied` is true when the purchase would have alerted but matches the user's habit at that merchant, so `alert` is false. The score is still returned. See [No alerts on a user's habits](#no-alerts-on-a-users-habits).
+
+`large_purchase_rule_applied` is true when the model did not flag the purchase but the large purchase rule did, so `alert` is true with a score below the threshold. See [Alerts on unusually large purchases](#alerts-on-unusually-large-purchases).
 
 Each transaction needs `transaction_id`, `account_id`, `amount` and `date`. The API also reads `authorized_date`, `merchant_name`, `name`, `payment_channel`, `personal_finance_category`, `pending` and `pending_transaction_id`, and ignores every other field. A badly formed request gets a 422 that says where the problem is without repeating what was sent. A request holds at most 20,000 transactions.
 
@@ -104,16 +106,16 @@ Transaction data is never logged or saved: it is held only while the request is 
 ]}
 ```
 
-- `explained`: the purchase is an alert. `written_by` is `llm`, or `template` when the LLM could not be used or its text failed a check. Both are built from the same `reasons`.
+- `explained`: the purchase is an alert. `written_by` is `llm`, or `template` when the LLM could not be used or its text failed a check. Both are built from the same `reasons`. An alert the large purchase rule raised always uses the template and gives that rule's reasons, because the model did not flag it.
 - `not_an_alert`: scored, but not an alert.
 - `skipped`: not scored, for example rent. `/score` gives the reason.
 - `not_found`: the id is not among the transactions sent.
 
-Only alerts cause LLM requests: two each, one to write the text and one to check its reasons. The LLM gets 30 seconds for the whole request, and any alert not ready by then uses the template. More than 5 ids gets a 422.
+Only alerts the model raised cause LLM requests: two each, one to write the text and one to check its reasons. The LLM gets 30 seconds for the whole request, and any alert not ready by then uses the template. More than 5 ids gets a 422.
 
-**What leaves the machine:** for each explained alert, Anthropic's API receives its amount, category, date and reasons, which include spending totals. It never receives merchant names, account ids or transaction ids.
+**What leaves the machine:** for each explained alert the model raised, Anthropic's API receives its amount, category, date and reasons, which include spending totals. It never receives merchant names, account ids or transaction ids.
 
-Reasons say "on this card" because history is kept per account, and the user may have others.
+Reasons say "on this card" because history is kept per account, and the user may have others. The large purchase rule looks at every card in the request, so its reasons say "on the cards we checked".
 
 The LLM needs credentials. Set `ANTHROPIC_API_KEY` in `.env`, or sign in with the `ant` CLI. Without either, `/explain` still works and uses the template. Notebook 04 uses the same credentials:
 
@@ -142,7 +144,7 @@ curl -s localhost:8001/demo/score -H "Content-Type: application/json" \
   - `channel`: `online` or `in store`.
   - `used_before`: whether the shopper has bought from this merchant before.
 
-It returns `score`, `threshold`, `alert`, `not_enough_history`, `habit_rule_applied`, `reasons` and `alert_text`. Reasons are given for an alert, and when the habit rule stopped one. `alert_text` is the template, for alerts only.
+It returns `score`, `threshold`, `alert`, `not_enough_history`, `habit_rule_applied`, `large_purchase_rule_applied`, `reasons` and `alert_text`. Reasons are given for an alert, and when the habit rule stopped one. An alert can have a score below `threshold` when `large_purchase_rule_applied` is true. `alert_text` is the template, for alerts only.
 
 The purchase is judged against six months of history of an invented shopper, in `demo_shopper.py`. The shopper was made up from scratch and is based on no real person's purchases. The history and purchase date are fixed, so the same choices always give the same score.
 
@@ -156,10 +158,11 @@ The purchase is judged against six months of history of an invented shopper, in 
 
 These come from the model and its simulated training data, and the demo does not hide them:
 
-- **A larger amount can score lower.** A $400 in-store grocery purchase alerts, and a $1,000 one does not.
-- **Some categories never alerted** in a check of 12 amounts from $1 to $1,000: restaurants, entertainment, travel and in-store shopping.
+- **A larger amount can score lower.** A $400 in-store grocery purchase scores 0.99 and a $1,000 one 0.06. At a new merchant the $1,000 one still alerts, through the [large purchase rule](#alerts-on-unusually-large-purchases). At the shopper's usual grocer it does not.
+- **The model never flagged some categories** in a check of 12 amounts from $1 to $1,000: restaurants, travel and in-store shopping. Alerts there come from the large purchase rule.
+- **Every purchase of $500 or more at a new merchant alerts**, because the shopper's largest purchase is $210.
 - **Small gas station charges alert**, as described in [No alerts on a user's habits](#no-alerts-on-a-users-habits). At the shopper's usual station the habit rule stops most of them.
-- **Having used the merchant before barely changes the score**, and often raises it slightly. Its clearest effect is through the habit rule.
+- **Having used the merchant before barely changes the score**, and often raises it slightly. Its clearest effects are through the habit rule and the large purchase rule.
 - **Online or in store changes the category only for groceries and shopping.** Elsewhere it only picks which merchant the shopper used before.
 - **`not_enough_history` is always false**, because the shopper has a history.
 
@@ -169,7 +172,7 @@ These come from the model and its simulated training data, and the demo does not
 
 1. Merge this code to `main`, then sign in to Render and choose **New > Blueprint**.
 2. Connect this repository. Render reads `render.yaml`. Check that the plan says Free, then apply it. There are no secrets to enter.
-3. Watch the build. It ends by scoring eight example purchases, and fails if any result differs from the Mac that trained the model.
+3. Watch the build. It ends by scoring nine example purchases, and fails if any result differs from the Mac that trained the model.
 4. Check the live service from your own machine:
 
    ```bash
@@ -193,14 +196,14 @@ The models were trained on card purchases, so the Plaid adapter passes on card p
 
 The automated tests use made-up transactions. The Plaid adapter, category mapping and saved model have also been run on one person's real card data:
 
-- **Before the two rules below:** 5 alerts out of 217 purchases, all false.
+- **Before the first-day and habit rules below:** 5 alerts out of 217 purchases, all false.
 - **After them:** 0 alerts out of 222 purchases.
 
-This is one user with no known fraud. It shows fewer false alerts, not that the system catches real fraud, and the rules were designed after seeing those false alerts.
+This is one user with no known fraud. It shows fewer false alerts, not that the system catches real fraud, and the rules were designed after seeing those false alerts. The large purchase rule was added later and has not been run on this data.
 
 ### Spending bursts are mostly missed
 
-In made-up tests of a burst of six purchases over two days, by 50 users with six months of history, four of the six never alerted. Every burst raised at least one alert, from its large grocery or online purchase. The two rules below did not cause the misses: the model scored those purchases low.
+In made-up tests of a burst of six purchases over two days, by 50 users with six months of history, four of the six never alerted. Every burst raised at least one alert, from its large grocery or online purchase. The first-day and habit rules below did not cause the misses: the model scored those purchases low.
 
 ### No alerts on a card's first day
 
@@ -209,7 +212,7 @@ A purchase on a card (a Plaid `account_id`) with no purchase on an earlier day i
 - **Blind spot: real fraud on a card's first day gets no alert**, however high its score. This covers every purchase that day, and applies to each account separately, even if the user's other accounts have long histories. Skipped transactions do not count as history.
 - **Sending only new transactions silences alerts.** History comes from the request alone, so a request without earlier purchases makes every account look new.
 - **Cost on validation:** recall falls from 71.5% to 66.3% and precision from 90.1% to 89.4%, at the same threshold. All 59 lost catches are on fraud-only cards. No false alert is removed there, because the validation data has no normal card with an empty history; the benefit is on real cards.
-- The test results in the notebooks and in the saved model's details are measured without this rule or the habit rule below.
+- The test results in the notebooks and in the saved model's details are measured without this rule or the two rules below.
 
 ### No alerts on a user's habits
 
@@ -226,6 +229,40 @@ Visits at other amounts, such as fuel at the same station, neither count nor can
 - **Blind spot: a stolen card used where the user often shops, for a usual amount of $100 or less, gets no alert.** Broad names such as online marketplaces make this likelier.
 - **Cost on validation**, on top of the first-day rule: 2 more frauds missed ($21 and $24) and 1 false alert removed. Recall falls from 66.3% to 66.1%; precision goes from 89.4% to 89.5%.
 - **That cost may be understated.** The $100 limit was chosen after seeing these results, each simulated user has one card so counting across cards is untested there, and simulated fraud does not imitate habits. The gain is expected on real purchases, since the dataset has no small gas habits.
+
+### Alerts on unusually large purchases
+
+The model learned the amounts Sparkov's fraud uses, so amounts far above them score low. In-store grocery fraud runs from $237 to $398 in training: on validation purchases at new merchants, changing the amount to $400 alerted every time, and to $1,000 only 2% of the time. So a purchase the model did not flag still alerts when:
+
+- it is at least $500,
+- it is at least twice the user's largest purchase on any earlier day,
+- Plaid gave a `merchant_name` the user has never paid on an earlier day, and
+- the user's first purchase was at least 60 days before.
+
+"The user" means every card in the request. The score is unchanged, and the first-day rule still wins.
+
+**The benefit is unproven on Sparkov.** On validation the rule caught no extra fraud. It could hardly do so: the simulator's largest fraud is about $1,376, and no missed fraud of $500 or more on a normal card was above 1.34 times that user's largest purchase. The rule is a safety net for a case the dataset does not contain.
+
+What it costs, by days of history required, measured without the test file:
+
+| Wait | Extra fraud (validation) | Extra false alerts (validation) | Precision | Recall | Extra false alerts per normal user in the year after the wait |
+|---|---|---|---|---|---|
+| 30 days | 0 | 7 | 88.7% | 66.1% | 0.44 |
+| **60 days (used)** | 0 | 7 | 88.7% | 66.1% | 0.33 |
+| 90 days | 0 | 7 | 88.7% | 66.1% | 0.23 |
+
+- Without the rule, precision is 89.5% and recall 66.1%. Validation cannot tell the waits apart, because its users already have long histories.
+- **It about doubles false alerts for newer users.** The model alone gives 0.34 per user in that same year, partly on data it was trained on. The rate falls as history grows, to 0.04 a year on validation.
+- Over the whole train file, the 60-day rule fired on 307 legitimate purchases and 2 frauds.
+- Sixty days was chosen as a compromise: many banks give Plaid only about 90 days of transactions, so a longer wait could keep the rule silent for months. The limits were chosen after seeing these results, and counting across cards is untested because each simulated user has one.
+
+What it misses:
+
+- **Large purchases by users who already made one.** One big purchase, even an earlier fraud, raises the bar for good. Of made-up $3,000 purchases at new merchants, about half met the twice-the-largest condition; at $1,000 almost none did, because the typical simulated user's largest purchase is $1,795.
+- **Purchases with no merchant name**, since the merchant cannot be called new.
+- **The first 60 days**, and the first day of any new card.
+
+A merchant whose name changes looks new, and a first purchase in a new category gets no special treatment: it is compared with the largest purchase in any category. First big travel bookings are the likeliest false alerts.
 
 ### Skipped transactions
 

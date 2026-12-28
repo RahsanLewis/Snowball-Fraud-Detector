@@ -4,7 +4,9 @@ Everything here is plain code. This module never imports the LLM's package, so a
 reasons and the template (``demo_api.py``) runs without it. ``explanations.py`` builds on this and adds
 the alerts an LLM writes; its docstring describes the whole pipeline.
 
-History is kept per card, so every fact about it says "on this card": the user may have other cards.
+The model's history is kept per card, so every fact about it says "on this card": the user may have
+other cards. An alert raised by the large purchase rule has that rule's facts instead of the model's
+(``large_purchase_reasons``).
 """
 
 from __future__ import annotations
@@ -65,7 +67,7 @@ def contributions(model: xgboost.XGBClassifier, features: pd.DataFrame) -> pd.Da
 class Reason:
     feature: str
     fact: str
-    contribution: float
+    contribution: float  # push towards fraud in log-odds; 0 for a rule's facts, which are not the model's
 
 
 def money(value: float) -> str:
@@ -181,6 +183,22 @@ def top_reasons(
         if len(reasons) == limit:
             break
     return reasons
+
+
+def large_purchase_reasons(amount: float, largest_earlier: float) -> list[Reason]:
+    """Why the large purchase rule raised an alert: its own facts, never the model's.
+
+    The model did not flag these purchases, so its contributions would not explain them. The rule looks
+    at all the cards in the request, so the facts say "on the cards we checked", not "on this card".
+    """
+    facts = {
+        "large_purchase_multiple":
+            f"The amount is {times(amount / largest_earlier)} your largest earlier purchase on the cards we checked.",
+        "large_purchase_new_merchant":
+            "You have no earlier purchase under this merchant's name on the cards we checked.",
+        "large_purchase_rule": "A rule about unusually large purchases flagged this charge. Its score alone did not.",
+    }
+    return [Reason(feature, fact, contribution=0.0) for feature, fact in facts.items()]
 
 
 def transaction_summary(amount: float, category: str, when: datetime, time_known: bool) -> str:
