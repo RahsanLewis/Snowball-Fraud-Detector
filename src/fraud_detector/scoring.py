@@ -34,6 +34,11 @@ HABIT_MIN_DAYS = 3  # earlier days with a similar purchase at the same merchant
 HABIT_AMOUNT_RANGE = 0.5  # similar: within this share of the purchase's amount, either way
 HABIT_MAX_AMOUNT = 100.0  # dollars; a larger purchase can always alert
 
+# The large purchase rule: alert on a purchase far above the user's largest, at a merchant new to them.
+LARGE_PURCHASE_MULTIPLE = 2.0  # at least this many times the user's largest earlier purchase
+LARGE_PURCHASE_MIN_AMOUNT = 500.0  # dollars
+LARGE_PURCHASE_MIN_DAYS = 60  # days since the user's first purchase; before that "largest" means little
+
 
 @dataclass(frozen=True)
 class SavedModel:
@@ -42,7 +47,7 @@ class SavedModel:
     model: XGBClassifier
     features: list[str]  # model inputs, in the order the model was trained on
     clock: str | None  # key of CLOCKS the history features are built on; None for no history
-    threshold: float  # a transaction scoring at or above this is an alert, given enough history
+    threshold: float  # a transaction scoring at or above this is an alert, unless a rule stops it
     results: dict[str, Any]  # how the threshold was chosen and what it gave on the test file
 
 
@@ -120,6 +125,29 @@ def matches_habit(timeline: pd.DataFrame, candidates: np.ndarray) -> np.ndarray:
     return matches
 
 
+def largest_earlier_purchase(timeline: pd.DataFrame) -> pd.Series:
+    """The user's largest purchase on an earlier day, on any of their cards. Missing on their first day.
+
+    ``timeline`` holds one user's purchases on all their cards, sorted by time.
+    """
+    day = timeline[TIME_COLUMN].dt.floor("D")
+    return day.map(timeline["amt"].groupby(day).max().cummax().shift())
+
+
+def is_large_purchase(timeline: pd.DataFrame) -> np.ndarray:
+    """Which purchases are far larger than any the user made before, at a merchant they never paid (yes/no per row).
+
+    ``timeline`` holds one user's purchases on all their cards, sorted by time. Only earlier days count
+    as before. Without a ``merchant_name`` there is no telling whether the merchant is new, so nothing
+    matches. The category plays no part.
+    """
+    day, name, amount = timeline[TIME_COLUMN].dt.floor("D"), timeline["merchant_name"], timeline["amt"]
+    new_merchant = name.notna() & (day.groupby(name).transform("min") == day)
+    enough_days = day - day.min() >= pd.Timedelta(days=LARGE_PURCHASE_MIN_DAYS)
+    far_larger = amount >= LARGE_PURCHASE_MULTIPLE * largest_earlier_purchase(timeline)
+    return (new_merchant & enough_days & far_larger & (amount >= LARGE_PURCHASE_MIN_AMOUNT)).to_numpy()
+
+
 def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedModel) -> pd.DataFrame:
     """A fraud score and an alert yes/no for each card purchase among a user's Plaid transactions.
 
@@ -131,6 +159,11 @@ def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedMod
     any of their cards (see ``matches_habit``). ``habit_rule_applied`` is true only where it stopped
     an alert; the score is unchanged.
 
+    Last, the large purchase rule raises an alert on a purchase the model did not flag when it is far
+    larger than anything the user bought before and the merchant is new to them (see
+    ``is_large_purchase``). ``large_purchase_rule_applied`` is true only where it raised the alert, so
+    an alert can have a score below the threshold. It never overrides ``not_enough_history``.
+
     Transactions the adapter skips get no row. Rows are oldest first.
 
     An alert says the purchase was flagged, never that it is fraud.
@@ -140,4 +173,7 @@ def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedMod
     timeline = adapt_transactions(transactions).timeline
     scored = score_timeline(timeline, saved)
     stopped = matches_habit(timeline, scored["alert"].to_numpy())
-    return scored.assign(alert=scored["alert"] & ~stopped, habit_rule_applied=stopped)
+    # A habit needs earlier visits and a large purchase none, so the two rules never meet.
+    raised = is_large_purchase(timeline) & ~scored["alert"].to_numpy() & ~scored["not_enough_history"].to_numpy()
+    return scored.assign(alert=(scored["alert"] & ~stopped) | raised, habit_rule_applied=stopped,
+                         large_purchase_rule_applied=raised)

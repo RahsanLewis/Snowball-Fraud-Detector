@@ -24,6 +24,7 @@ from fraud_detector.scoring import DATE_ONLY_MODEL_DIR
 ROOT = Path(__file__).resolve().parents[1]
 QUIET = {"amount": 40, "category": "groceries", "channel": "in store", "used_before": True}
 FLAGGED = {"amount": 400, "category": "groceries", "channel": "in store", "used_before": False}
+LARGE = {"amount": 1000, "category": "groceries", "channel": "in store", "used_before": False}
 HABIT = {"amount": 9, "category": "gas", "channel": "in store", "used_before": True}
 FROM_THE_SITE = {"Origin": DEMO_SITE}
 PREFLIGHT = FROM_THE_SITE | {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"}
@@ -61,16 +62,17 @@ def test_an_ordinary_purchase_is_scored_without_an_alert_or_reasons(client):
     response = client.post(SCORE_PATH, json=QUIET)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"score", "threshold", "alert", "not_enough_history", "habit_rule_applied", "reasons",
-                         "alert_text"}
+    assert set(body) == {"score", "threshold", "alert", "not_enough_history", "habit_rule_applied",
+                         "large_purchase_rule_applied", "reasons", "alert_text"}
     assert 0 <= body["score"] < body["threshold"]
     assert (body["alert"], body["not_enough_history"], body["habit_rule_applied"]) == (False, False, False)
+    assert body["large_purchase_rule_applied"] is False
     assert body["reasons"] == [] and body["alert_text"] is None
 
 
 def test_an_alert_has_reasons_and_the_template(client):
     body = client.post(SCORE_PATH, json=FLAGGED).json()
-    assert body["alert"] and body["score"] >= body["threshold"]
+    assert body["alert"] and body["score"] >= body["threshold"] and not body["large_purchase_rule_applied"]
     assert 1 <= len(body["reasons"]) <= 4
     assert body["alert_text"].startswith("A $400.00 in-store grocery charge on Wednesday, July 1, 2026 was flagged")
 
@@ -82,6 +84,15 @@ def test_a_purchase_the_habit_rule_stopped_has_reasons_but_no_alert_text(client)
     assert body["reasons"] and body["alert_text"] is None
     at_a_new_merchant = client.post(SCORE_PATH, json=HABIT | {"used_before": False}).json()
     assert (at_a_new_merchant["alert"], at_a_new_merchant["habit_rule_applied"]) == (True, False)
+
+
+def test_an_alert_the_large_purchase_rule_raised_says_so_and_keeps_its_low_score(client):
+    body = client.post(SCORE_PATH, json=LARGE).json()
+    assert body["alert"] and body["large_purchase_rule_applied"] and body["score"] < body["threshold"]
+    assert len(body["reasons"]) == 3 and "A rule about unusually large purchases" in body["reasons"][-1]
+    assert all(reason in body["alert_text"] for reason in body["reasons"])
+    at_a_usual_merchant = client.post(SCORE_PATH, json=LARGE | {"used_before": True}).json()
+    assert not at_a_usual_merchant["alert"] and not at_a_usual_merchant["large_purchase_rule_applied"]
 
 
 def test_no_choice_is_ever_called_fraud(client):
@@ -107,7 +118,7 @@ def checker():
 
 def test_the_examples_score_as_they_did_on_the_mac(checker, capsys):
     assert checker.main([]) == 0
-    assert "8 of 8 examples match" in capsys.readouterr().out
+    assert "9 of 9 examples match" in capsys.readouterr().out
 
 
 def test_the_check_fails_when_a_score_or_a_rule_differs(checker, tmp_path, monkeypatch, capsys):
@@ -118,12 +129,13 @@ def test_the_check_fails_when_a_score_or_a_rule_differs(checker, tmp_path, monke
     changed.write_text(json.dumps(examples))
     monkeypatch.setattr(checker, "EXAMPLES_FILE", changed)
     assert checker.main([]) == 1
-    assert "6 of 8 examples match" in capsys.readouterr().out
+    assert "7 of 9 examples match" in capsys.readouterr().out
 
 
-def test_the_examples_cover_a_quiet_purchase_an_alert_and_the_habit_rule(checker):
+def test_the_examples_cover_a_quiet_purchase_an_alert_and_both_rules(checker):
     expected = [example["expected"] for example in json.loads(checker.EXAMPLES_FILE.read_text())]
-    assert {(e["alert"], e["habit_rule_applied"]) for e in expected} == {(False, False), (True, False), (False, True)}
+    assert {(e["alert"], e["habit_rule_applied"], e["large_purchase_rule_applied"]) for e in expected} == {
+        (False, False, False), (True, False, False), (False, True, False), (True, False, True)}
     assert len(expected) <= REQUESTS_PER_VISITOR  # so the check can run against a live demo
 
 

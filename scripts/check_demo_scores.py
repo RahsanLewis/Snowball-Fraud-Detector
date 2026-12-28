@@ -6,10 +6,10 @@ Usage:
     python scripts/check_demo_scores.py --save               # rewrite the expected results (see below)
 
 Render runs the first form at the end of its build, so a server that scores differently is never
-deployed. The threshold, the alert and both rules must match exactly. Scores may differ by up to
+deployed. The threshold, the alert and the rules must match exactly. Scores may differ by up to
 TOLERANCE, because processors round differently.
 
-Use ``--save`` only on the machine that trained the model, after retraining it on purpose.
+Use ``--save`` only on the machine that trained the model, after retraining it, or changing a rule, on purpose.
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from pathlib import Path
 from fraud_detector.demo_api import SCORE_PATH, DemoPurchase, load_checked_model, score_demo_purchase
 
 EXAMPLES_FILE = Path(__file__).resolve().parents[1] / "tests" / "demo_examples.json"
-COMPARED_EXACTLY = ["threshold", "alert", "not_enough_history", "habit_rule_applied"]
+COMPARED_EXACTLY = ["threshold", "alert", "not_enough_history", "habit_rule_applied",
+                    "large_purchase_rule_applied"]
 TOLERANCE = 1e-6
 WAKE_UP_SECONDS = 180  # a sleeping Render service takes a minute or more to answer
 

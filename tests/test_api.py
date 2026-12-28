@@ -10,7 +10,7 @@ import pytest
 from conftest import FakeLLM
 from fastapi.testclient import TestClient
 
-from fraud_detector import api, explanations
+from fraud_detector import api, explanations, scoring
 from fraud_detector.api import (
     API_KEY_HEADER, API_KEY_PLACEHOLDER, API_KEY_VARIABLE, MAX_EXPLAINED, MAX_TRANSACTIONS, create_app,
 )
@@ -85,10 +85,12 @@ def test_score_returns_each_purchase_and_the_skipped_transactions_with_reasons(c
 
     assert [purchase["transaction_id"] for purchase in body["purchases"]] == ["usual 1", "usual 2", "large", "usual 3"]
     assert [purchase["alert"] for purchase in body["purchases"]] == [False, False, True, False]
-    assert all(set(purchase) == {"transaction_id", "score", "alert", "not_enough_history", "habit_rule_applied"}
+    assert all(set(purchase) == {"transaction_id", "score", "alert", "not_enough_history", "habit_rule_applied",
+                                 "large_purchase_rule_applied"}
                for purchase in body["purchases"])
     assert [purchase["not_enough_history"] for purchase in body["purchases"]] == [True, False, False, False]
     assert not any(purchase["habit_rule_applied"] for purchase in body["purchases"])
+    assert not any(purchase["large_purchase_rule_applied"] for purchase in body["purchases"])
     direct = score_plaid_transactions(TRANSACTIONS, saved)
     assert [purchase["score"] for purchase in body["purchases"]] == pytest.approx(direct["score"].tolist())
 
@@ -302,6 +304,50 @@ def test_explain_agrees_with_score_including_both_alert_rules(saved, tmp_path, m
     # This model has no reason to flag them, so both are the template, each about its own visit.
     assert answers[1]["alert_text"].startswith("A $12.00 in-store grocery charge on Monday, March 2, 2026")
     assert answers[2]["alert_text"].startswith("A $13.00 in-store grocery charge on Tuesday, March 3, 2026")
+
+
+def test_an_alert_the_large_purchase_rule_raised_gives_its_own_reasons_and_never_calls_the_llm(
+        saved, tmp_path, monkeypatch, llm):
+    monkeypatch.setenv(API_KEY_VARIABLE, KEY)
+    never_alerts = save_model(replace(saved, threshold=2.0), tmp_path / "model")
+    history = [
+        plaid_transaction("first", 40.0, "2026-01-01"),
+        plaid_transaction("other card", 250.0, "2026-02-01", account_id="account B"),
+        plaid_transaction("big", 1000.0, "2026-04-10", merchant_name="Quagga Goods"),
+    ]
+    with TestClient(create_app(never_alerts, llm)) as test_client:
+        scored = test_client.post("/score", json={"transactions": history}, headers=WITH_KEY).json()["purchases"]
+        [quiet, answer] = ask_to_explain(test_client, "first", "big", transactions=history).json()["explanations"]
+    assert [purchase["large_purchase_rule_applied"] for purchase in scored] == [False, False, True]
+    assert scored[2]["alert"] and scored[2]["score"] < 2.0
+    assert quiet["status"] == "not_an_alert"
+    assert (answer["status"], answer["written_by"]) == ("explained", "template")
+    assert answer["reasons"] == [
+        "The amount is 4.0 times your largest earlier purchase on the cards we checked.",
+        "You have no earlier purchase under this merchant's name on the cards we checked.",
+        "A rule about unusually large purchases flagged this charge. Its score alone did not.",
+    ]
+    assert answer["alert_text"].startswith("A $1,000.00 in-store grocery charge on Friday, April 10, 2026 was flagged")
+    assert all(reason in answer["alert_text"] for reason in answer["reasons"])
+    assert "quagga" not in str(answer).lower()
+    assert llm.requests == []
+
+
+def test_explain_handles_model_alerts_and_rule_alerts_together(client, monkeypatch, llm):
+    history = [
+        plaid_transaction("first", 40.0, "2026-01-01"),
+        plaid_transaction("by model", 950.0, "2026-04-01", "GENERAL_MERCHANDISE_ELECTRONICS"),
+        plaid_transaction("by rule", 2000.0, "2026-04-10", merchant_name="Quagga Goods"),
+    ]
+    real = scoring.score_timeline
+    monkeypatch.setattr(scoring, "score_timeline", lambda timeline, saved: real(timeline, saved).assign(
+        alert=timeline["transaction_id"] == "by model"))  # the only one the model flags
+    answers = ask_to_explain(client, "by rule", "by model", transactions=history).json()["explanations"]
+    assert [(a["transaction_id"], a["status"], a["written_by"]) for a in answers] == [
+        ("by rule", "explained", "template"), ("by model", "explained", "llm")]
+    assert "rule about unusually large purchases" in str(answers[0]["reasons"])
+    assert "rule about unusually large purchases" not in str(answers[1]["reasons"])
+    assert len(llm.requests) == 2 and "$2,000.00" not in str(llm.requests)
 
 
 @pytest.mark.parametrize("broken", [

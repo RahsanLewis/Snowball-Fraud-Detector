@@ -19,6 +19,9 @@ History is kept per card, so every fact about it says "on this card": the user m
 
 Steps 1 and 2 and the template are in ``reasons.py``, which never imports the LLM's package.
 
+An alert raised by the large purchase rule skips steps 1, 3 and 4: the model did not flag it, so the
+LLM's prompts would be untrue. It always gets the template, built from the rule's own facts.
+
 Below those steps are the same things done for a user's Plaid transactions
 (``explain_plaid_transactions``, used by the API) and for many alerts at once
 (``reasons_for_alerts``, ``reason_frequency``, ``write_alerts``), and two tests of the reason check
@@ -42,10 +45,12 @@ import pandas as pd
 from fraud_detector.features import CLOCKS
 from fraud_detector.plaid import adapt_transactions
 from fraud_detector.reasons import (  # some only so notebooks and tests can import them from here
-    CATEGORY_NAMES, MAX_REASONS, ON_THIS_CARD, Reason, contributions, fact_for, reasons_for_alerts, summary_for,
-    template_alert, top_reasons, transaction_summary,
+    CATEGORY_NAMES, MAX_REASONS, ON_THIS_CARD, Reason, contributions, fact_for, large_purchase_reasons,
+    reasons_for_alerts, summary_for, template_alert, top_reasons, transaction_summary,
 )
-from fraud_detector.scoring import SavedModel, model_inputs, score_plaid_transactions
+from fraud_detector.scoring import (
+    SavedModel, largest_earlier_purchase, model_inputs, score_plaid_transactions,
+)
 
 MODEL = "claude-opus-5-6"
 LLM_SECONDS = 30.0  # explain_plaid_transactions waits this long for all its alerts together
@@ -317,7 +322,8 @@ def explain_plaid_transactions(
     """Score a user's Plaid transactions and explain each requested one that is an alert, in the order asked.
 
     Pass the user's whole history, as for ``score_plaid_transactions``, which decides what is an alert.
-    Only alerts cause LLM requests. With no ``client`` every alert is the template.
+    Only alerts the model raised cause LLM requests. One raised by the large purchase rule is the
+    template, with that rule's facts. With no ``client`` every alert is the template.
     """
     adapted = adapt_transactions(transactions)
     scored = score_plaid_transactions(transactions, saved)  # one row per row of the timeline, same order
@@ -326,12 +332,20 @@ def explain_plaid_transactions(
     alert_rows = [row_of[i] for i in transaction_ids if i in row_of and scored.at[row_of[i], "alert"]]
 
     alerts: dict[int, Alert] = {}
-    if alert_rows:
-        flagged = model_inputs(adapted.timeline, saved)[saved.features].loc[alert_rows]
+    by_rule = [row for row in alert_rows if scored.at[row, "large_purchase_rule_applied"]]
+    if by_rule:
+        largest_earlier = largest_earlier_purchase(adapted.timeline)
+        for row in by_rule:
+            reasons = large_purchase_reasons(adapted.timeline.at[row, "amt"], largest_earlier[row])
+            text = template_alert(summary_for(adapted.timeline, row, time_known=False), reasons)
+            alerts[row] = Alert(text, "template", reasons, "raised by the large purchase rule, not the model")
+    by_model = [row for row in alert_rows if row not in by_rule]
+    if by_model:
+        flagged = model_inputs(adapted.timeline, saved)[saved.features].loc[by_model]
         to_the_day = saved.clock is None or CLOCKS[saved.clock]
         reasons = reasons_for_alerts(flagged, contributions(saved.model, flagged), to_the_day)
-        requests = [(summary_for(adapted.timeline, row, time_known=False), reasons[row]) for row in alert_rows]
-        alerts = dict(zip(alert_rows, write_in_parallel(requests, client, seconds)))
+        requests = [(summary_for(adapted.timeline, row, time_known=False), reasons[row]) for row in by_model]
+        alerts |= dict(zip(by_model, write_in_parallel(requests, client, seconds)))
 
     def explanation(transaction_id: str) -> Explanation:
         if transaction_id in row_of:

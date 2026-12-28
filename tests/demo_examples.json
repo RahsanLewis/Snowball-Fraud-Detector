@@ -11,7 +11,8 @@
       "threshold": 0.36299726366996765,
       "alert": false,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -26,7 +27,8 @@
       "threshold": 0.36299726366996765,
       "alert": true,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -41,7 +43,8 @@
       "threshold": 0.36299726366996765,
       "alert": true,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -56,7 +59,8 @@
       "threshold": 0.36299726366996765,
       "alert": false,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -71,7 +75,8 @@
       "threshold": 0.36299726366996765,
       "alert": false,
       "not_enough_history": false,
-      "habit_rule_applied": true
+      "habit_rule_applied": true,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -86,7 +91,8 @@
       "threshold": 0.36299726366996765,
       "alert": true,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -101,7 +107,8 @@
       "threshold": 0.36299726366996765,
       "alert": true,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -116,7 +123,24 @@
       "threshold": 0.36299726366996765,
       "alert": false,
       "not_enough_history": false,
-      "habit_rule_applied": false
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": false
+    }
+  },
+  {
+    "purchase": {
+      "amount": 1000.0,
+      "category": "groceries",
+      "channel": "in store",
+      "used_before": false
+    },
+    "expected": {
+      "score": 0.05790197104215622,
+      "threshold": 0.36299726366996765,
+      "alert": true,
+      "not_enough_history": false,
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": true
     }
   }
 ]

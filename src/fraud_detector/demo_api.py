@@ -4,7 +4,7 @@ Run it with ``uvicorn fraud_detector.demo_api:create_demo_app --factory --no-acc
 
 - ``POST /demo/score`` takes an amount, a category, online or in store, and whether the shopper has
   used the merchant before. It adds that purchase to the invented history in ``demo_shopper.py`` and
-  scores it with ``score_plaid_transactions``, so the model and both alert rules are the real ones.
+  scores it with ``score_plaid_transactions``, so the model and all three alert rules are the real ones.
 - ``GET /health`` says whether the model is loaded.
 
 It has no key, needs no secret and never calls an LLM: alerts use the template. Nothing a visitor
@@ -37,9 +37,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from fraud_detector.demo_shopper import PURCHASE_ID, Category, Channel, shopper_history, visitor_purchase
 from fraud_detector.features import CLOCKS
 from fraud_detector.plaid import adapt_transactions
-from fraud_detector.reasons import contributions, reasons_for_alerts, summary_for, template_alert
+from fraud_detector.reasons import (
+    contributions, large_purchase_reasons, reasons_for_alerts, summary_for, template_alert,
+)
 from fraud_detector.scoring import (
-    DATE_ONLY_MODEL_DIR, DETAILS_FILE, MODEL_FILE, SavedModel, load_model, model_inputs, score_plaid_transactions,
+    DATE_ONLY_MODEL_DIR, DETAILS_FILE, MODEL_FILE, SavedModel, largest_earlier_purchase, load_model, model_inputs,
+    score_plaid_transactions,
 )
 
 # The model committed to git. After retraining, update these and tests/demo_examples.json together.
@@ -74,10 +77,11 @@ class DemoPurchase(BaseModel):
 
 class DemoScore(BaseModel):
     score: float  # the model's score, 0 to 1
-    threshold: float  # a score at or above this is an alert, unless a rule stops it
+    threshold: float  # a score at or above this is an alert, unless a rule stops it; a rule can also alert below it
     alert: bool  # flagged for review; never a statement about what the purchase is
     not_enough_history: bool  # always false here, because the shopper has a history
     habit_rule_applied: bool  # would have been an alert, but matches the shopper's habit at this merchant
+    large_purchase_rule_applied: bool  # this rule raised the alert; the score is below the threshold
     reasons: list[str]  # plain facts, strongest first; empty unless an alert or stopped by the habit rule
     alert_text: str | None  # the template alert, only for an alert
 
@@ -95,14 +99,18 @@ def score_demo_purchase(purchase: DemoPurchase, saved: SavedModel) -> DemoScore:
     [row] = scored.index[scored["transaction_id"] == PURCHASE_ID]
     result = scored.loc[row]
     alert, habit_rule_applied = bool(result["alert"]), bool(result["habit_rule_applied"])
+    large_purchase_rule_applied = bool(result["large_purchase_rule_applied"])
 
     reasons = []
     alert_text = None
     if alert or habit_rule_applied:
         timeline = adapt_transactions(transactions).timeline  # same rows, in the same order, as ``scored``
-        inputs = model_inputs(timeline, saved)[saved.features].loc[[row]]
-        to_the_day = saved.clock is None or CLOCKS[saved.clock]
-        reasons = reasons_for_alerts(inputs, contributions(saved.model, inputs), to_the_day)[row]
+        if large_purchase_rule_applied:
+            reasons = large_purchase_reasons(timeline.at[row, "amt"], largest_earlier_purchase(timeline)[row])
+        else:
+            inputs = model_inputs(timeline, saved)[saved.features].loc[[row]]
+            to_the_day = saved.clock is None or CLOCKS[saved.clock]
+            reasons = reasons_for_alerts(inputs, contributions(saved.model, inputs), to_the_day)[row]
     if alert:
         alert_text = template_alert(summary_for(timeline, row, time_known=False), reasons)
     return DemoScore(
@@ -111,6 +119,7 @@ def score_demo_purchase(purchase: DemoPurchase, saved: SavedModel) -> DemoScore:
         alert=alert,
         not_enough_history=bool(result["not_enough_history"]),
         habit_rule_applied=habit_rule_applied,
+        large_purchase_rule_applied=large_purchase_rule_applied,
         reasons=[reason.fact for reason in reasons],
         alert_text=alert_text,
     )

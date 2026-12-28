@@ -16,7 +16,7 @@ _Avoid_: User model, habit model, personalisation
 A model input that can be computed from the fields Plaid returns for a transaction. Only these may be used by the base model.
 
 **Alert**:
-A transaction whose score is at or above the threshold, on a card with enough history and not covered by the habit rule, shown to the user for review. An alert says a transaction was flagged, never that it is fraud.
+A transaction shown to the user for review, because its score is at or above the threshold and the habit rule does not cover it, or because the large purchase rule raised it. Never on a card without enough history. An alert says a transaction was flagged, never that it is fraud.
 _Avoid_: Fraud, detection, hit
 
 **Not enough history**:
@@ -27,12 +27,16 @@ _Avoid_: New user, cold start
 The rule that stops an alert on a small purchase when the user has paid the same merchant similar amounts on several earlier days, on any of their cards. It runs after the model and leaves the score alone.
 _Avoid_: Whitelist, trusted merchant
 
+**Large purchase rule**:
+The rule that raises an alert the model did not, on a purchase far larger than any the user made before, at a merchant they have never paid on any of their cards. It runs after the model and leaves the score alone.
+_Avoid_: Outlier rule, amount limit
+
 **Reason**:
-A feature that pushed an alert's score towards fraud, stated as one factual sentence about the transaction. Reasons are written by code from the feature's value, not by the LLM. One about history covers a single card and says "on this card".
+A feature that pushed an alert's score towards fraud, or a fact the large purchase rule acted on, stated as one factual sentence about the transaction. Reasons are written by code from the feature's value, not by the LLM. One about the model's history covers a single card and says "on this card"; the large purchase rule's say "on the cards we checked".
 _Avoid_: Explanation, driver, SHAP value
 
 **Explanation layer**:
-The part of the system that turns an alert's top reasons into a short plain-English message, using an LLM that is given the reasons and nothing else.
+The part of the system that turns an alert's top reasons into a short plain-English message, using an LLM that is given the reasons and nothing else. Alerts raised by the large purchase rule use the template instead.
 _Avoid_: LLM layer, narrator
 
 **Demo shopper**:
