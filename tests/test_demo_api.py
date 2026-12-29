@@ -19,12 +19,12 @@ from fraud_detector.demo_api import (
 )
 from fraud_detector.demo_shopper import NEW_MERCHANT, PURCHASE_DATE, USUAL_MERCHANTS, shopper_history
 from fraud_detector.plaid import adapt_transactions
-from fraud_detector.scoring import DATE_ONLY_MODEL_DIR
+from fraud_detector.scoring import DATE_ONLY_MODEL_DIR, PREVIOUS_MODEL_DIR, load_model
 
 ROOT = Path(__file__).resolve().parents[1]
 QUIET = {"amount": 40, "category": "groceries", "channel": "in store", "used_before": True}
 FLAGGED = {"amount": 400, "category": "groceries", "channel": "in store", "used_before": False}
-LARGE = {"amount": 1000, "category": "groceries", "channel": "in store", "used_before": False}
+LARGE = {"amount": 500, "category": "restaurants", "channel": "in store", "used_before": False}
 ONLINE_GAS = {"amount": 439, "category": "gas", "channel": "online", "used_before": False}
 HABIT = {"amount": 9, "category": "gas", "channel": "in store", "used_before": True}
 FROM_THE_SITE = {"Origin": DEMO_SITE}
@@ -78,13 +78,19 @@ def test_an_alert_has_reasons_and_the_template(client):
     assert body["alert_text"].startswith("A $400.00 in-store grocery charge on Wednesday, July 1, 2026 was flagged")
 
 
-def test_a_purchase_the_habit_rule_stopped_has_reasons_but_no_alert_text(client):
-    body = client.post(SCORE_PATH, json=HABIT).json()
-    assert body["score"] >= body["threshold"]
-    assert (body["alert"], body["habit_rule_applied"]) == (False, True)
-    assert body["reasons"] and body["alert_text"] is None
-    at_a_new_merchant = client.post(SCORE_PATH, json=HABIT | {"used_before": False}).json()
-    assert (at_a_new_merchant["alert"], at_a_new_merchant["habit_rule_applied"]) == (True, False)
+@pytest.mark.parametrize("used_before", [True, False])
+def test_9_dollars_of_gas_does_not_alert_even_at_a_new_station(client, used_before):
+    body = client.post(SCORE_PATH, json=HABIT | {"used_before": used_before}).json()
+    assert body["score"] < 0.05
+    assert not body["alert"] and not body["habit_rule_applied"] and body["reasons"] == []
+
+
+def test_a_purchase_the_habit_rule_stopped_has_reasons_but_no_alert_text():
+    """On the previous model, because the one in use never flags the shopper's habits."""
+    body = demo_api.score_demo_purchase(demo_api.DemoPurchase(**HABIT), load_model(PREVIOUS_MODEL_DIR))
+    assert body.score >= body.threshold
+    assert (body.alert, body.habit_rule_applied) == (False, True)
+    assert body.reasons and body.alert_text is None
 
 
 def test_an_alert_the_large_purchase_rule_raised_says_so_and_keeps_its_low_score(client):
@@ -147,10 +153,10 @@ def test_the_check_fails_when_a_score_or_a_rule_differs(checker, tmp_path, monke
     assert "8 of 10 examples match" in capsys.readouterr().out
 
 
-def test_the_examples_cover_a_quiet_purchase_an_alert_and_both_rules(checker):
+def test_the_examples_cover_a_quiet_purchase_an_alert_and_the_large_purchase_rule(checker):
     expected = [example["expected"] for example in json.loads(checker.EXAMPLES_FILE.read_text())]
     assert {(e["alert"], e["habit_rule_applied"], e["large_purchase_rule_applied"]) for e in expected} == {
-        (False, False, False), (True, False, False), (False, True, False), (True, False, True)}
+        (False, False, False), (True, False, False), (True, False, True)}
     assert len(expected) <= REQUESTS_PER_VISITOR  # so the check can run against a live demo
 
 

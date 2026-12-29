@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 from xgboost import XGBClassifier
+
+from fraud_detector.features import AMOUNT_FEATURES
 
 RANDOM_SEED = 42
 VALIDATION_FRACTION = 0.15
@@ -55,8 +58,26 @@ def make_dataset(
     return Dataset(rows, y, tables)
 
 
-def train_model(dataset: Dataset, features: list[str], clock: str | None = None) -> XGBClassifier:
-    """Fit on the train split. Stops when validation PR AUC has not improved for 50 rounds."""
+def train_model(
+    dataset: Dataset,
+    features: list[str],
+    clock: str | None = None,
+    *,
+    use_train: np.ndarray | None = None,
+    use_validation: np.ndarray | None = None,
+    higher_amount_never_safer: bool = False,
+) -> XGBClassifier:
+    """Fit on the train split. Stops when validation PR AUC has not improved for 50 rounds.
+
+    ``use_train`` and ``use_validation`` are a yes/no per row of their split, to leave rows out.
+    With ``higher_amount_never_safer``, raising the amount can never lower the score, everything else equal.
+    The defaults are how notebooks 02 to 04 train; ``scripts/train_model.py`` uses all three.
+    """
+    use_train = slice(None) if use_train is None else use_train
+    use_validation = slice(None) if use_validation is None else use_validation
+    limits = {}
+    if higher_amount_never_safer:
+        limits["monotone_constraints"] = {name: 1 for name in AMOUNT_FEATURES if name in features}
     model = XGBClassifier(
         n_estimators=2000,
         learning_rate=0.05,
@@ -69,10 +90,12 @@ def train_model(dataset: Dataset, features: list[str], clock: str | None = None)
         early_stopping_rounds=50,
         random_state=RANDOM_SEED,
         n_jobs=-1,
+        **limits,
     )
     model.fit(
-        dataset.design(features, clock, "train"), dataset.y["train"],
-        eval_set=[(dataset.design(features, clock, "validation"), dataset.y["validation"])],
+        dataset.design(features, clock, "train")[use_train], dataset.y["train"][use_train],
+        eval_set=[(dataset.design(features, clock, "validation")[use_validation],
+                   dataset.y["validation"][use_validation])],
         verbose=False,
     )
     return model

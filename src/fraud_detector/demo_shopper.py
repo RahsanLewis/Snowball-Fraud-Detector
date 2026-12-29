@@ -65,8 +65,8 @@ ROUTINES = (
     Routine("restaurants", "in store", 3, 6, (18.0, 27.0, 22.0, 34.0)),
     Routine("restaurants", "online", 6, 15, (24.0, 31.0, 28.0)),
     Routine("gas", "in store", 4, 10, (38.0, 42.0, 35.0)),
-    # Snacks at the same gas station. The model scores small gas station charges high however often they
-    # are made, so this is where a visitor can see the habit rule stop an alert.
+    # Snacks at the same gas station. The previous model scored these high however often they were made, so
+    # they showed the habit rule at work. The model in use scores them low, and the rule has nothing to stop.
     Routine("gas", "in store", 7, 14, (9.0, 11.0, 8.0, 12.0)),
     Routine("gas", "online", 20, 45, (30.0, 36.0)),
     Routine("shopping", "in store", 12, 18, (45.0, 28.0, 64.0)),

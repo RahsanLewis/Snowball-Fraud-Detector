@@ -23,6 +23,10 @@ _Avoid_: Fraud, detection, hit
 Said of a transaction on a card with no purchase on an earlier day. It is scored but never becomes an alert.
 _Avoid_: New user, cold start
 
+**Unrealistic pattern**:
+A quirk of the simulated dataset that makes fraud far easier to spot than it would be in life. The two most unrealistic are gas fraud and cards that only commit fraud. Results "without the two most unrealistic patterns" leave those frauds out; other patterns remain.
+_Avoid_: Realistic data, clean data
+
 **Habit rule**:
 The rule that stops an alert on a small purchase when the user has paid the same merchant similar amounts on several earlier days, on any of their cards. It runs after the model and leaves the score alone.
 _Avoid_: Whitelist, trusted merchant

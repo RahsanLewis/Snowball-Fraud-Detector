@@ -37,23 +37,26 @@ Known quirks:
 - **A detailed category Plaid adds later follows its primary category; a new primary category is skipped** as "unrecognised category", so a change to Plaid's list shows up in the skipped transactions. A transaction with no category goes to `misc`.
 - **The Plaid adapter dates a transaction by `authorized_date`, falling back to `date`,** and names the merchant by `merchant_name`, falling back to `name`. `account_id` stands in for the card number. `transaction_id` is carried through. Its timeline has no time of day, so history is built on the "to the day" clock.
 - **A pending transaction is dropped when a posted one's `pending_transaction_id` points to it.** Plaid gives the two different ids, and keeping both would count one purchase twice in history.
-- **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it as notebook 03 does and saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`. The script loads the saved model back and fails unless its test results equal notebook 03's; when the notebook's numbers change, update the ones in the script.
-- **Saved models stay out of git, except the one the public demo runs on.** `models/base_personal_date_only/` is committed; the rest of `models/` is ignored. See [docs/adr/0002-commit-the-demo-model.md](docs/adr/0002-commit-the-demo-model.md). After retraining on purpose, commit the new model together with `MODEL_SHA256` in `demo_api.py` and the output of `scripts/check_demo_scores.py --save`.
+- **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it and saves the model, its alert threshold and its feature list to `models/base_personal_date_only_v2/`. The script loads the saved model back and fails unless its validation results equal notebook 05's; when the notebook's numbers change, update the ones in the script. It never opens the test file.
+- **The saved model is trained without the two most unrealistic patterns.** Fraud-only cards are left out of training, a higher amount can never lower the score (`higher_amount_never_safer` in `train_model`), and early stopping and the threshold use validation without gas fraud and fraud-only cards. See [docs/adr/0003-retrain-without-unrealistic-patterns.md](docs/adr/0003-retrain-without-unrealistic-patterns.md), which also says how to go back. The code is in `patterns.py`.
+  - $9 of gas at a new station must not alert; $439 of online gas at a new merchant must. Tests check both, also through `/demo/score`.
+  - Say "without the two most unrealistic patterns", never "realistic": other patterns remain.
+- **Saved models stay out of git, except the one in use and the one before it.** `models/base_personal_date_only_v2/` and `models/base_personal_date_only/` are committed; the rest of `models/` is ignored. See [docs/adr/0002-commit-the-demo-model.md](docs/adr/0002-commit-the-demo-model.md). After retraining on purpose, commit the new model together with `MODEL_SHA256` in `demo_api.py` and the output of `scripts/check_demo_scores.py --save`.
 - **Scoring takes a user's whole Plaid history, not only the new transactions.** History features are rebuilt from it on every call.
-- **No alert without history.** A purchase on a card (`account_id`) with no purchase on an earlier day keeps its score but is never an alert, and `/score` marks it `not_enough_history`. The rule is in `score_timeline`, outside the model; the model and threshold are unchanged. The model learned "no history means fraud" from the fraud-only cards: all 390 zero-history frauds in the train file are on them.
-  - Cost on validation, same threshold: recall 71.5% to 66.3%, precision 90.1% to 89.4%. All 59 lost catches are on fraud-only cards, and no false alert is removed there.
+- **No alert without history.** A purchase on a card (`account_id`) with no purchase on an earlier day keeps its score but is never an alert, and `/score` marks it `not_enough_history`. The rule is in `score_timeline`, outside the model; the model and threshold are unchanged. The previous model learned "no history means fraud" from the fraud-only cards: all 390 zero-history frauds in the train file are on them. The model in use is trained without them, so the rule is now a safeguard for real cards, kept by the user's choice.
+  - Cost on validation: 3 more frauds missed, all on fraud-only cards. No false alert is removed there.
   - Blind spot: real fraud on an account's first day gets no alert. A caller that sends only new transactions gets none at all.
-  - Notebook results, and the saved model's test results, are measured without this rule, the habit rule or the large purchase rule.
+  - Results in notebooks 02 to 04, and in the saved models' details, are measured without this rule, the habit rule or the large purchase rule. Notebook 05's use all three.
 - **Habit rule: no alert on a purchase the user makes habitually.** It applies at $100 or less, when the user paid the same Plaid `merchant_name` on at least 3 earlier days, on any card in the request, at amounts within 50% of this one. Other amounts neither count nor cancel the habit. `/score` sets `habit_rule_applied` only when the rule stopped an alert. It is `matches_habit` in `scoring.py`, applied by `score_plaid_transactions` after the no-history rule.
   - It never applies without `merchant_name`. The timeline carries that name separately from `merchant`, which falls back to the raw description.
-  - Cost on validation, on top of the no-history rule: 2 more frauds missed, 1 false alert removed; recall 66.3% to 66.1%, precision 89.4% to 89.5%. Without the $100 limit it misses 6. The limit was chosen after seeing validation, so do not treat these as unbiased.
+  - With the model in use it stops 1 false alert on validation and no correct one. Kept by the user's choice, for real cards. The $100 limit was chosen after seeing validation.
   - Blind spots: fraud repeated at one merchant goes quiet from the fourth day, since alerted visits count, and so does a stolen card used at the user's usual merchants for usual amounts.
 - **Large purchase rule: alert when a purchase reaches its category's limit and is far larger than the user's earlier ones,** even if the score is low. The limits are in one table, `PURCHASE_LIMITS` in `scoring.py`: per category, for a merchant used before, a new merchant, and a new merchant with an unusual channel. It also needs at least 2x the user's largest earlier purchase in that category (skipped if there is none), at least 2x their largest in any category (skipped for a new merchant with an unusual channel), and 60 days since the user's first purchase, all across every card in the request. It is `judge_large_purchases` in `scoring.py`, applied last. `large_purchase_rule_applied` is set only when the rule, not the model, raised the alert. It never overrides `not_enough_history`.
   - Only `TRANSPORTATION_GAS` gets the gas limits. Parking, tolls, transit, taxis and car repairs use the misc row, for limits and history. The adapter's `limit_category` and `channel` columns carry this; neither is a model input.
   - No merchant name: not new, so the "used before" limit applies. Unknown channel: not unusual.
-  - Why: the model learned Sparkov's fraud amounts, so amounts above them score low, and it ignores odd combinations such as $439 of gas bought online.
-  - **The benefit is unproven on Sparkov.** On validation it catches 0 more frauds. Against no rule it adds 31 false alerts (precision 89.5% to 86.3%); against the flat $500 rule it replaced, 24. `scripts/measure_large_purchase_rule.py` reproduces this. No Sparkov purchase met an unusual channel limit, so that part rests on unit tests.
-  - In the year after the wait it adds 0.44 false alerts per user. The user's condition is no more than 0.5: without the any-category check it would be 1.12. The 60-day wait was also the user's choice.
+  - Why: the model ignores odd combinations such as $439 of gas bought online.
+  - **The benefit is unproven on Sparkov.** On validation it catches 0 more frauds. Against no rule it adds 29 false alerts (precision 91.2% to 87.0%); against the flat $500 rule it replaced, 23. `scripts/measure_large_purchase_rule.py` reproduces this. No Sparkov purchase met an unusual channel limit, so that part rests on unit tests.
+  - In the year after the wait it adds 0.44 false alerts per user. The user's condition is no more than 0.5: without the any-category check it would be 1.12 (measured with the previous model). The 60-day wait was also the user's choice.
   - Its reasons are its own facts (`large_purchase_reasons`), never SHAP values, and say "on the cards we checked". They call a merchant new or a channel unusual only where the rule treated it so. `/explain` always uses the template for it, because the LLM prompts say a model flagged the purchase.
   - Blind spot: one past large purchase raises the bar for good, except at a new merchant with an unusual channel.
 - **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score, alert, `not_enough_history`, `habit_rule_applied` and `large_purchase_rule_applied` plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup. `POST /explain` is described below.
@@ -84,7 +87,7 @@ Known quirks:
 - **The reason check is itself tested with planted reasons** in notebook 04, including listed reasons with "on this card" removed. Keep that test when the prompts change.
 - **The explanation layer uses Claude Opus 5.6** (`claude-opus-5-6`) through the Anthropic SDK, at low effort.
 - **Evaluate with precision, recall and PR AUC**, never accuracy. Report recall at a 90% precision floor, with the threshold chosen on validation, alongside the full precision-recall curve.
-- **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once.
+- **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once, after everything is fixed.
 - **Data stays out of git.** `data/` is ignored; the download script reproduces it.
 - **Logic lives in `src/fraud_detector`, not in notebooks.** A notebook loads, calls the package and shows results; a function a second notebook would need goes in the package. Notebook 01's exploration tables and charts are the exception.
 - **Notebooks are committed with outputs** and must run end to end.
@@ -105,7 +108,29 @@ Precision and recall are at the threshold tuned for 90% precision on validation.
 - The 90% precision floor was not met on the test file; both models landed near 85%. Fraud is rarer in the test period, which is the likely cause.
 - Amount and category carry the date-only model. Calendar features contribute about 1% of gain each.
 
-Base model plus personal layer, same settings, split and threshold rule. From `notebooks/03_personal_layer.ipynb`.
+The model in use against the previous one, final alerts with all three rules. From `notebooks/05_retrain_without_unrealistic_patterns.ipynb`.
+
+| | Previous model | Model in use |
+|---|---|---|
+| **Test file (194 days)** | | |
+| Precision | 83.8% | 83.6% |
+| Recall | 61.4% | **47.2%** |
+| False alerts per user | 0.280 | 0.219 |
+| **Test file, without the two most unrealistic patterns** | | |
+| Precision | 81.5% | 82.7% |
+| Recall | 60.7% | **51.8%** |
+| **Validation (80 days)** | | |
+| Precision | 86.3% | 87.0% |
+| Recall | 66.1% | **48.4%** |
+| False alerts per user | 0.131 | 0.090 |
+| **Validation without the two most unrealistic patterns** | | |
+| Precision | 83.2% | 85.7% |
+| Recall | 64.8% | **54.2%** |
+
+- The retrain costs recall on every version of the data. On the original test file precision does not improve either; the gain is fewer false alerts and no alerts on small gas purchases.
+- The category limits are still needed: $439 of online gas scores 0.15 and alerts only through them. On validation they catch no extra fraud and add 29 false alerts.
+
+Base model plus personal layer, same settings, split and threshold rule. The date-only one is the previous saved model. From `notebooks/03_personal_layer.ipynb`.
 
 | Model | PR AUC | Precision | Recall |
 |---|---|---|---|
@@ -128,9 +153,9 @@ Explanation layer, on the same test alerts (1,570 date only, 2,320 with hour). F
 - Each alert takes two LLM requests: one to write it, one to review it.
 - When amount or category is the strongest reason, the alert can only say so ("the main reasons were the amount and that it was an in-store grocery charge"), which tells the user little.
 
-Real Plaid data, one person's cards, date-only saved model: 5 alerts out of 217 purchases, all false; after the no-history and habit rules, 0 alerts out of 222. This is one user with no known fraud, and the rules were designed after seeing those alerts. It shows fewer false alerts, not that real fraud is caught. The large purchase rule has not been run on it. Never put merchants or amounts from real data in the repo.
+Real Plaid data, one person's cards, previous saved model: 5 alerts out of 217 purchases, all false; after the no-history and habit rules, 0 alerts out of 222. This is one user with no known fraud, and the rules were designed after seeing those alerts. It shows fewer false alerts, not that real fraud is caught. Neither the large purchase rule nor the model in use has a recorded result on it. Never put merchants or amounts from real data in the repo.
 
-Made-up spending bursts (six purchases over two days, 50 users with six months of history): four of the six purchases never alerted, with or without the no-history and habit rules. Every burst raised at least one alert, from its large grocery or online purchase.
+Made-up spending bursts, previous model (six purchases over two days, 50 users with six months of history): four of the six purchases never alerted, with or without the no-history and habit rules. Every burst raised at least one alert, from its large grocery or online purchase.
 
 From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 and 03:59, and median fraud is $390 against $47 for legitimate transactions.
 
@@ -144,8 +169,10 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - The Plaid adapter ignores `authorized_datetime`, so the with-hour models cannot be fed from Plaid yet.
 - A pending charge is scored when it arrives and its posted replacement is scored again, often at a different amount. Whether one purchase should be able to alert twice is undecided.
 - Scoring rebuilds a user's whole history on every call. Fine for one user; untested at volume.
-- How to catch fraud on a card's first day. The no-history rule stays silent there, and the fraud-only cards hide how the model would do on real new cards.
-- Small `gas_transport` purchases (under about $22) score as fraud however often the user makes them, because normal ones in the dataset start at $17. The habit rule covers repeat visits only: the first ones still alert, as do one-off parking, tolls, transit and taxis. A category remap is proposed, not built.
+- How to catch fraud on a card's first day. The no-history rule stays silent there, and the dataset has no fraud on a normal card's first day to learn from.
+- In-store grocery purchases of about $240 and up still alert, because all in-store grocery fraud in the dataset is $237 to $398. Leaving that fraud out cuts recall to 27%. About 94% of $300 purchases at a merchant new to the card alert.
+- How to catch small test charges. The model in use catches 4% of validation frauds under $60.
+- Whether the no-history and habit rules can go, once the model in use has been tried on real cards.
 - Whether same-day history can be used for date-only banks, given the order Plaid delivers transactions in.
 - Whether confirmed fraud should be removed from a user's history.
 - Only the date-only model is saved. The with-hour models are measured in notebooks only.
@@ -165,6 +192,7 @@ src/fraud_detector/
   features.py      base model features, personal layer features and their two checks
   training.py      time split, Dataset, XGBoost settings
   evaluation.py    threshold for a precision floor, result rows, fraud-only cards, ablation
+  patterns.py      unrealistic patterns, how much a model leans on them, final alerts on the dataset
   reasons.py       top reasons as facts, and the template alert; never imports the LLM package
   explanations.py  alert prompt, checks, Plaid alerts for the API, planted-reason tests
   plaid.py         Plaid adapter: category mapping, skipped transactions, timeline
@@ -173,8 +201,8 @@ src/fraud_detector/
   demo_api.py      public demo API: POST /demo/score, GET /health
   demo_shopper.py  the demo's invented shopper and history
   plots.py         precision-recall, confusion matrix and gain charts
-notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
-models/          saved models (ignored, except base_personal_date_only)
+notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer, 05 retrain
+models/          saved models (ignored, except base_personal_date_only_v2, in use, and base_personal_date_only, before it)
 scripts/         download_data.py, train_model.py, check_demo_scores.py, measure_large_purchase_rule.py
 render.yaml      Render setup for the demo; installs requirements-demo.txt
 tests/           run with .venv/bin/python -m pytest
