@@ -62,6 +62,9 @@ FEATURE_GROUPS = {
     "novelty": ["is_new_merchant", "merchant_count", "is_new_category", "category_share"],
     "recent spend": ["spend_1d", "count_1d", "spend_7d", "spend_1d_vs_usual", "days_since_last"],
 }
+# Every feature calculated from the transaction's own amount. Each rises with the amount.
+AMOUNT_FEATURES = ["amount", "amount_vs_usual", "amount_zscore", "amount_vs_max", "amount_vs_usual_in_category",
+                   "spend_1d_vs_usual"]
 PERSONAL_FEATURES = [feature for group in FEATURE_GROUPS.values() for feature in group]
 
 # The two clocks "earlier" is measured on, mapped to build_personal_features' ``to_the_day`` argument.

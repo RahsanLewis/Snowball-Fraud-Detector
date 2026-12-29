@@ -7,8 +7,8 @@
       "used_before": true
     },
     "expected": {
-      "score": 0.000156636509927921,
-      "threshold": 0.36299726366996765,
+      "score": 0.0010742668528109789,
+      "threshold": 0.47962626814842224,
       "alert": false,
       "not_enough_history": false,
       "habit_rule_applied": false,
@@ -23,8 +23,8 @@
       "used_before": false
     },
     "expected": {
-      "score": 0.9859426617622375,
-      "threshold": 0.36299726366996765,
+      "score": 0.9822013974189758,
+      "threshold": 0.47962626814842224,
       "alert": true,
       "not_enough_history": false,
       "habit_rule_applied": false,
@@ -39,8 +39,8 @@
       "used_before": true
     },
     "expected": {
-      "score": 0.5823938250541687,
-      "threshold": 0.36299726366996765,
+      "score": 0.8201223015785217,
+      "threshold": 0.47962626814842224,
       "alert": true,
       "not_enough_history": false,
       "habit_rule_applied": false,
@@ -55,8 +55,8 @@
       "used_before": false
     },
     "expected": {
-      "score": 0.0016957104671746492,
-      "threshold": 0.36299726366996765,
+      "score": 0.006789323873817921,
+      "threshold": 0.47962626814842224,
       "alert": false,
       "not_enough_history": false,
       "habit_rule_applied": false,
@@ -71,11 +71,11 @@
       "used_before": true
     },
     "expected": {
-      "score": 0.7896096110343933,
-      "threshold": 0.36299726366996765,
+      "score": 0.006025803275406361,
+      "threshold": 0.47962626814842224,
       "alert": false,
       "not_enough_history": false,
-      "habit_rule_applied": true,
+      "habit_rule_applied": false,
       "large_purchase_rule_applied": false
     }
   },
@@ -87,9 +87,9 @@
       "used_before": false
     },
     "expected": {
-      "score": 0.72353196144104,
-      "threshold": 0.36299726366996765,
-      "alert": true,
+      "score": 0.003477954538539052,
+      "threshold": 0.47962626814842224,
+      "alert": false,
       "not_enough_history": false,
       "habit_rule_applied": false,
       "large_purchase_rule_applied": false
@@ -103,8 +103,8 @@
       "used_before": false
     },
     "expected": {
-      "score": 0.4013833999633789,
-      "threshold": 0.36299726366996765,
+      "score": 0.5008086562156677,
+      "threshold": 0.47962626814842224,
       "alert": true,
       "not_enough_history": false,
       "habit_rule_applied": false,
@@ -119,8 +119,8 @@
       "used_before": true
     },
     "expected": {
-      "score": 0.0020759226754307747,
-      "threshold": 0.36299726366996765,
+      "score": 0.007289326284080744,
+      "threshold": 0.47962626814842224,
       "alert": false,
       "not_enough_history": false,
       "habit_rule_applied": false,
@@ -135,12 +135,12 @@
       "used_before": false
     },
     "expected": {
-      "score": 0.05790197104215622,
-      "threshold": 0.36299726366996765,
+      "score": 0.9862716197967529,
+      "threshold": 0.47962626814842224,
       "alert": true,
       "not_enough_history": false,
       "habit_rule_applied": false,
-      "large_purchase_rule_applied": true
+      "large_purchase_rule_applied": false
     }
   },
   {
@@ -151,8 +151,8 @@
       "used_before": false
     },
     "expected": {
-      "score": 0.006585380993783474,
-      "threshold": 0.36299726366996765,
+      "score": 0.14929507672786713,
+      "threshold": 0.47962626814842224,
       "alert": true,
       "not_enough_history": false,
       "habit_rule_applied": false,

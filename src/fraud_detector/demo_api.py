@@ -47,8 +47,8 @@ from fraud_detector.scoring import (
 
 # The model committed to git. After retraining, update these and tests/demo_examples.json together.
 MODEL_SHA256 = {
-    MODEL_FILE: "b409bbd936147387c0c4e1a08f30cac3f51f3c200777e9fc9ab8555cd8024fbf",
-    DETAILS_FILE: "548a2534cbf51ad7ea6b4b20d5828f439c0e9e1afe51a79159ca76a3810d0a89",
+    MODEL_FILE: "deb0ebc680a8417aa97283072356cd1132b4dd02b80451e0b6649593f745a717",
+    DETAILS_FILE: "ee1e9e0423e62964fdc7d8272d4653c97fccb57dd70ba9c5db7b8aaa4c22ff32",
 }
 
 DEMO_SITE = "https://snowball-demo-navy.vercel.app"

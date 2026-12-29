@@ -22,7 +22,8 @@ from fraud_detector.features import (
 from fraud_detector.plaid import adapt_transactions
 
 MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
-DATE_ONLY_MODEL_DIR = MODELS_DIR / "base_personal_date_only"
+DATE_ONLY_MODEL_DIR = MODELS_DIR / "base_personal_date_only_v2"
+PREVIOUS_MODEL_DIR = MODELS_DIR / "base_personal_date_only"  # kept to go back to: see docs/adr/0003
 DATE_ONLY_MODEL_FEATURES = DATE_ONLY_FEATURES + PERSONAL_FEATURES
 DATE_ONLY_MODEL_CLOCK = "to the day"
 
