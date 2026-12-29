@@ -1,4 +1,4 @@
-# Render Blueprint for the public demo API. See "Public demo API" in README.md.
+# Render Blueprint for the public demo API. See docs/demo-api.md.
 services:
   - type: web
     name: snowball-fraud-demo

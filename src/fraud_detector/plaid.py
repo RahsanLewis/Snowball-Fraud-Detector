@@ -6,7 +6,7 @@ models were trained on card purchases alone.
 
 Plaid's ``personal_finance_category`` is mapped onto the dataset's 14 categories. The spending
 categories are the same in Plaid's v1 and v2 taxonomies, so one mapping serves both. Several
-matches are weak; they are listed in the README's limits.
+matches are weak; they are listed in docs/plaid.md.
 
 Plaid's ``payment_channel`` picks between a category's ``_net`` and ``_pos`` form, and is carried
 through as ``channel`` for the large purchase rule. The model's own payment channel feature is still

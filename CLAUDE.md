@@ -33,7 +33,7 @@ Known quirks:
 - **The base model uses only Plaid-available features.** Currently: amount, category, payment channel, day of week, weekend flag, day of month, and optionally hour of day. Demographics, merchant names, locations and identifiers are excluded.
 - **Plaid categories map to the dataset's 14 by `personal_finance_category.detailed`.** The spending codes are the same in Plaid's v1 and v2 taxonomies, so one lookup serves both. Plaid's `payment_channel` picks between `_net` and `_pos`; channel `other` defaults to `_pos`, except online marketplaces, which go to `_net`.
 - **The model's payment channel is read off the mapped category, never passed through from Plaid.** Training only saw "unspecified" for the ten categories without a `_net` / `_pos` suffix.
-- **Transactions that are not card purchases are skipped**: neither scored nor added to history. That covers income, transfers in and out (including cash withdrawals and crypto), loan disbursements, loan payments (including card payments and buy now, pay later instalments), bank fees, rent, and refunds (amount of zero or below). Rent is large and expected, so it would mostly cause false alerts. Withdrawals and crypto are a known gap, listed in the README's limits.
+- **Transactions that are not card purchases are skipped**: neither scored nor added to history. That covers income, transfers in and out (including cash withdrawals and crypto), loan disbursements, loan payments (including card payments and buy now, pay later instalments), bank fees, rent, and refunds (amount of zero or below). Rent is large and expected, so it would mostly cause false alerts. Withdrawals and crypto are a known gap, listed in [docs/plaid.md](docs/plaid.md).
 - **A detailed category Plaid adds later follows its primary category; a new primary category is skipped** as "unrecognised category", so a change to Plaid's list shows up in the skipped transactions. A transaction with no category goes to `misc`.
 - **The Plaid adapter dates a transaction by `authorized_date`, falling back to `date`,** and names the merchant by `merchant_name`, falling back to `name`. `account_id` stands in for the card number. `transaction_id` is carried through. Its timeline has no time of day, so history is built on the "to the day" clock.
 - **A pending transaction is dropped when a posted one's `pending_transaction_id` points to it.** Plaid gives the two different ids, and keeping both would count one purchase twice in history.
@@ -88,6 +88,7 @@ Known quirks:
 - **The explanation layer uses Claude Opus 5.6** (`claude-opus-5-6`) through the Anthropic SDK, at low effort.
 - **Evaluate with precision, recall and PR AUC**, never accuracy. Report recall at a 90% precision floor, with the threshold chosen on validation, alongside the full precision-recall curve.
 - **Split by time, never at random.** First 85% of the train file trains, the last 15% validates, the test file is scored once, after everything is fixed.
+- **README.md stays under 600 words** (`wc -w README.md`), written for a recruiter with 30 seconds. Details go in the matching file under `docs/`, linked from the README. When results or limits change, update both.
 - **Data stays out of git.** `data/` is ignored; the download script reproduces it.
 - **Logic lives in `src/fraud_detector`, not in notebooks.** A notebook loads, calls the package and shows results; a function a second notebook would need goes in the package. Notebook 01's exploration tables and charts are the exception.
 - **Notebooks are committed with outputs** and must run end to end.
@@ -164,7 +165,7 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - Whether the large purchase rule catches real fraud, and how often it fires on real users.
 - Serve two base models (with and without hour) or one that tolerates a missing hour?
 - How to keep precision stable as the fraud rate drifts.
-- The Plaid category mapping has been run on one person's real data only, with no known fraud. Its weak matches are listed in the README's limits; how well they score is unknown.
+- The Plaid category mapping has been run on one person's real data only, with no known fraud. Its weak matches are listed in [docs/plaid.md](docs/plaid.md); how well they score is unknown.
 - How to catch a burst of spending. The model misses most purchases in a made-up two-day burst.
 - The Plaid adapter ignores `authorized_datetime`, so the with-hour models cannot be fed from Plaid yet.
 - A pending charge is scored when it arrives and its posted replacement is scored again, often at a different amount. Whether one purchase should be able to alert twice is undecided.
@@ -186,6 +187,7 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 
 ```text
 data/raw/        downloaded CSVs (ignored)
+docs/            details moved out of the README: model, alert rules, Plaid, both APIs, development
 docs/adr/        decision records
 src/fraud_detector/
   data.py          download, load one file, load both as one timeline
