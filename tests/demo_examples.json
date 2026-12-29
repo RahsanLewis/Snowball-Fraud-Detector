@@ -142,5 +142,21 @@
       "habit_rule_applied": false,
       "large_purchase_rule_applied": true
     }
+  },
+  {
+    "purchase": {
+      "amount": 439.0,
+      "category": "gas",
+      "channel": "online",
+      "used_before": false
+    },
+    "expected": {
+      "score": 0.006585380993783474,
+      "threshold": 0.36299726366996765,
+      "alert": true,
+      "not_enough_history": false,
+      "habit_rule_applied": false,
+      "large_purchase_rule_applied": true
+    }
   }
 ]

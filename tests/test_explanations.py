@@ -29,6 +29,7 @@ from fraud_detector.explanations import (
     write_in_parallel,
 )
 from fraud_detector.features import PERSONAL_FEATURES
+from fraud_detector.reasons import large_purchase_reasons
 
 VALUES = {
     "amount": 977.01, "category": "shopping_net", "payment_channel": "online", "day_of_week": 6,
@@ -294,3 +295,31 @@ def test_a_slow_alert_does_not_hold_back_the_others():
 def test_an_unexpected_failure_gives_the_template():
     [alert] = write_in_parallel([(SUMMARY, REASONS)], FakeLLM(writer=RuntimeError("boom")), seconds=5)
     assert alert.written_by == "template" and alert.problem == "unexpected RuntimeError"
+
+
+# --- The large purchase rule's own facts ---
+
+RULE = "A rule about unusually large purchases flagged this charge. Its score alone did not."
+NEW = "You have no earlier purchase under this merchant's name on the cards we checked."
+JUDGED = {"amount": 439.0, "limit_category": "gas_transport", "limit": 75.0, "largest_in_category": 42.0,
+          "new_merchant": True, "unusual_channel": True, "channel": "online"}
+
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({}, ["The amount is 10.5 times your largest earlier fuel purchase on the cards we checked.", NEW,
+          "The charge was made online, but fuel purchases are usually made in store.",
+          "The amount is at or above our $75 limit for fuel purchases like this one.", RULE]),
+    ({"largest_in_category": float("nan"), "unusual_channel": False, "limit": 150.0},
+     ["You have no earlier fuel purchase on the cards we checked.", NEW,
+      "The amount is at or above our $150 limit for fuel purchases like this one.", RULE]),
+    ({"amount": 2500.0, "limit_category": "travel", "limit": 2000.0, "largest_in_category": 500.0,
+      "new_merchant": False, "unusual_channel": False},
+     ["The amount is 5.0 times your largest earlier travel purchase on the cards we checked.",
+      "The amount is at or above our $2,000 limit for travel purchases like this one.", RULE]),
+    ({"amount": 900.0, "limit_category": "travel", "limit": 800.0, "largest_in_category": 300.0, "channel": "in store"},
+     ["The amount is 3.0 times your largest earlier travel purchase on the cards we checked.", NEW,
+      "The charge was made in store, but travel purchases are usually made online.",
+      "The amount is at or above our $800 limit for travel purchases like this one.", RULE]),
+])
+def test_the_large_purchase_rule_states_only_what_applied(changes, expected):
+    assert [reason.fact for reason in large_purchase_reasons(JUDGED | changes)] == expected

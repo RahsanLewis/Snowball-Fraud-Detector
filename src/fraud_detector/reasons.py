@@ -42,6 +42,20 @@ CATEGORY_NAMES = {
     "travel": "travel",
 }
 assert list(CATEGORY_NAMES) == CATEGORIES
+# What the large purchase rule calls its categories (plaid.limit_category).
+LIMIT_CATEGORY_NAMES = {
+    "gas_transport": "fuel",
+    "grocery": "grocery",
+    "food_dining": "food and dining",
+    "personal_care": "personal care",
+    "health_fitness": "health and fitness",
+    "entertainment": "entertainment",
+    "kids_pets": "kids and pets",
+    "misc": "miscellaneous or transport",  # holds parking, tolls, transit, taxis and car repairs too
+    "shopping": "shopping",
+    "home": "home",
+    "travel": "travel",
+}
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
@@ -185,19 +199,32 @@ def top_reasons(
     return reasons
 
 
-def large_purchase_reasons(amount: float, largest_earlier: float) -> list[Reason]:
+def large_purchase_reasons(judged: Mapping) -> list[Reason]:
     """Why the large purchase rule raised an alert: its own facts, never the model's.
 
-    The model did not flag these purchases, so its contributions would not explain them. The rule looks
-    at all the cards in the request, so the facts say "on the cards we checked", not "on this card".
+    ``judged`` is the purchase's row from ``scoring.judge_large_purchases``. The model did not flag these
+    purchases, so its contributions would not explain them. The rule looks at all the cards in the
+    request, so the facts say "on the cards we checked", not "on this card". A merchant is called new, or
+    a channel unusual, only where the rule treated it so.
     """
-    facts = {
-        "large_purchase_multiple":
-            f"The amount is {times(amount / largest_earlier)} your largest earlier purchase on the cards we checked.",
-        "large_purchase_new_merchant":
-            "You have no earlier purchase under this merchant's name on the cards we checked.",
-        "large_purchase_rule": "A rule about unusually large purchases flagged this charge. Its score alone did not.",
-    }
+    kind = LIMIT_CATEGORY_NAMES[judged["limit_category"]]
+    largest = judged["largest_in_category"]
+    if math.isnan(largest):
+        facts = {"large_purchase_first_in_category": f"You have no earlier {kind} purchase on the cards we checked."}
+    else:
+        facts = {"large_purchase_multiple": f"The amount is {times(judged['amount'] / largest)} your largest earlier "
+                                            f"{kind} purchase on the cards we checked."}
+    if judged["new_merchant"]:
+        facts["large_purchase_new_merchant"] = (
+            "You have no earlier purchase under this merchant's name on the cards we checked.")
+    if judged["unusual_channel"]:
+        usual = "in store" if judged["channel"] == "online" else "online"
+        facts["large_purchase_unusual_channel"] = (
+            f"The charge was made {judged['channel']}, but {kind} purchases are usually made {usual}.")
+    facts["large_purchase_limit"] = (
+        f"The amount is at or above our ${judged['limit']:,.0f} limit for {kind} purchases like this one.")
+    facts["large_purchase_rule"] = (
+        "A rule about unusually large purchases flagged this charge. Its score alone did not.")
     return [Reason(feature, fact, contribution=0.0) for feature, fact in facts.items()]
 
 

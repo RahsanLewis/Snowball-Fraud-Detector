@@ -5,10 +5,13 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
-from fraud_detector.features import DATE_ONLY_FEATURES, build_base_features
+from fraud_detector.features import CATEGORIES, DATE_ONLY_FEATURES, build_base_features
+from fraud_detector.plaid import limit_category
+from fraud_detector.reasons import LIMIT_CATEGORY_NAMES
 from fraud_detector.scoring import (
     DATE_ONLY_MODEL_CLOCK,
     DATE_ONLY_MODEL_FEATURES,
+    PURCHASE_LIMITS,
     SavedModel,
     load_model,
     save_model,
@@ -307,12 +310,6 @@ def test_the_amount_must_be_twice_the_largest_earlier_purchase(never_alerts, amo
     (assert_raised if raised else assert_quiet)(judge_large(never_alerts, amount))
 
 
-@pytest.mark.parametrize(("amount", "raised"), [(499.99, False), (500.0, True)])
-def test_the_amount_must_be_at_least_500_dollars(never_alerts, amount, raised):
-    small = [plaid_purchase("first", 40.0, "2026-01-01")]
-    (assert_raised if raised else assert_quiet)(judge_large(never_alerts, amount, earlier=small))
-
-
 @pytest.mark.parametrize(("date", "raised"), [("2026-03-01", False), ("2026-03-02", True)])
 def test_the_rule_waits_for_60_days_of_history(never_alerts, date, raised):
     (assert_raised if raised else assert_quiet)(judge_large(never_alerts, date=date, earlier=EARLIER[:2]))
@@ -321,7 +318,8 @@ def test_the_rule_waits_for_60_days_of_history(never_alerts, date, raised):
 def test_a_merchant_the_user_paid_before_on_any_card_is_not_new(never_alerts):
     for card in ("account A", "account B"):
         visit = plaid_purchase("visit", 5.0, "2026-03-20", merchant_name="Unknown Store", account_id=card)
-        assert_quiet(judge_large(never_alerts, earlier=[*EARLIER, visit]))
+        assert_quiet(judge_large(never_alerts, 499.99, earlier=[EARLIER[0], visit]))
+        assert_raised(judge_large(never_alerts, 500.0, earlier=[EARLIER[0], visit]))
 
 
 def test_the_largest_purchase_and_the_wait_count_every_card(never_alerts):
@@ -336,15 +334,116 @@ def test_purchases_on_the_same_day_or_later_are_not_earlier(never_alerts):
     assert_raised(judge_large(never_alerts, earlier=[*EARLIER, *others]))
 
 
+# One Plaid category for each row of the limits.
+PLAID_CODES = {
+    "gas_transport": ("TRANSPORTATION", "TRANSPORTATION_GAS"),
+    "grocery": ("FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES"),
+    "food_dining": ("FOOD_AND_DRINK", "FOOD_AND_DRINK_RESTAURANT"),
+    "personal_care": ("PERSONAL_CARE", "PERSONAL_CARE_HAIR_AND_BEAUTY"),
+    "health_fitness": ("MEDICAL", "MEDICAL_DENTAL_CARE"),
+    "entertainment": ("ENTERTAINMENT", "ENTERTAINMENT_VIDEO_GAMES"),
+    "kids_pets": ("GENERAL_MERCHANDISE", "GENERAL_MERCHANDISE_PET_SUPPLIES"),
+    "misc": ("GENERAL_SERVICES", "GENERAL_SERVICES_STORAGE"),
+    "shopping": ("GENERAL_MERCHANDISE", "GENERAL_MERCHANDISE_ELECTRONICS"),
+    "home": ("HOME_IMPROVEMENT", "HOME_IMPROVEMENT_FURNITURE"),
+    "travel": ("TRAVEL", "TRAVEL_FLIGHTS"),
+}
+# As agreed: used before, new merchant, new merchant and unusual channel, usual channel.
+AGREED_LIMITS = {
+    "gas_transport": (200, 150, 75, "in store"),
+    "grocery": (500, 300, 200, "in store"),
+    "food_dining": (400, 250, 150, "in store"),
+    "personal_care": (400, 250, 150, "in store"),
+    "health_fitness": (600, 400, 250, "in store"),
+    "entertainment": (500, 300, None, None),
+    "kids_pets": (500, 300, None, None),
+    "misc": (750, 400, None, None),
+    "shopping": (1000, 500, None, None),
+    "home": (1500, 800, None, None),
+    "travel": (2000, 1000, 800, "online"),
+}
+
+
+def plaid_category(code: str) -> dict:
+    primary, detailed = PLAID_CODES.get(code, (None, code))
+    if primary is None:
+        primary = next(p for p in ("TRANSPORTATION", "GENERAL_SERVICES") if detailed.startswith(p))
+    return {"personal_finance_category": {"primary": primary, "detailed": detailed}}
+
+
+GAS = plaid_category("gas_transport")
+START = plaid_purchase("start", 1.0, "2026-01-01", merchant_name="Usual Place", **plaid_category("home"))
+
+
+def assert_limit(saved: SavedModel, limit: float, **fields) -> None:
+    """The purchase alerts at ``limit`` and not a cent below, with nothing earlier in its way."""
+    assert_quiet(judge_large(saved, limit - 0.01, earlier=[START], **fields))
+    assert_raised(judge_large(saved, limit, earlier=[START], **fields))
+
+
+def test_every_category_has_limits_and_a_name():
+    categories = {limit_category(category, "TRANSPORTATION_GAS") for category in CATEGORIES}
+    assert set(PURCHASE_LIMITS) == set(AGREED_LIMITS) == set(LIMIT_CATEGORY_NAMES) == categories
+
+
+@pytest.mark.parametrize("category", AGREED_LIMITS)
+def test_each_limit_applies_from_exactly_its_amount(never_alerts, category):
+    used, new, unusual, usual = AGREED_LIMITS[category]
+    fields = plaid_category(category)
+    for channel in ("in store", "online"):
+        odd = usual is not None and channel != usual
+        assert_limit(never_alerts, used, merchant_name="Usual Place", payment_channel=channel, **fields)
+        assert_limit(never_alerts, unusual if odd else new, payment_channel=channel, **fields)
+
+
+def test_439_dollars_of_online_gas_at_a_new_merchant_alerts(never_alerts):
+    big_elsewhere = plaid_purchase("sofa", 400.0, "2026-02-10", merchant_name="Sofa Store", **plaid_category("home"))
+    fuel = plaid_purchase("fuel", 45.0, "2026-03-01", merchant_name="Usual Gas", **GAS)
+    for earlier in ([START], [START, big_elsewhere], [START, big_elsewhere, fuel]):
+        assert_raised(judge_large(never_alerts, 439.0, earlier=earlier, payment_channel="online", **GAS))
+
+
+def test_an_unusual_channel_still_needs_twice_the_largest_in_the_category(never_alerts):
+    fuel = plaid_purchase("fuel", 60.0, "2026-03-01", merchant_name="Usual Gas", **GAS)
+    for amount, check in ((119.99, assert_quiet), (120.0, assert_raised)):
+        check(judge_large(never_alerts, amount, earlier=[START, fuel], payment_channel="online", **GAS))
+
+
+def test_otherwise_the_amount_must_be_twice_the_largest_in_any_category(never_alerts):
+    """Fuel at $439 in store, or online at a merchant used before, is judged against the $400 sofa too."""
+    sofa = plaid_purchase("sofa", 400.0, "2026-02-10", merchant_name="Sofa Store", **plaid_category("home"))
+    for fields in ({}, {"payment_channel": "online", "merchant_name": "Usual Place"}):
+        assert_quiet(judge_large(never_alerts, 799.99, earlier=[START, sofa], **GAS, **fields))
+        assert_raised(judge_large(never_alerts, 800.0, earlier=[START, sofa], **GAS, **fields))
+
+
+def test_online_and_in_store_purchases_share_one_largest(never_alerts):
+    online = plaid_purchase("online", 150.0, "2026-02-01", merchant_name="Web Grocer", payment_channel="online")
+    assert_quiet(judge_large(never_alerts, 299.99, earlier=[START, online], payment_channel="online"))
+    assert_raised(judge_large(never_alerts, 300.0, earlier=[START, online], payment_channel="online"))
+
+
+@pytest.mark.parametrize("unknown", [None, "other", ""])
+def test_an_unknown_channel_is_not_unusual(never_alerts, unknown):
+    assert_limit(never_alerts, 150, payment_channel=unknown, **GAS)
+    assert_limit(never_alerts, 1000, payment_channel=unknown, **plaid_category("travel"))
+
+
 @pytest.mark.parametrize("missing", [None, "", "  "])
-def test_without_a_merchant_name_the_large_purchase_rule_never_applies(never_alerts, missing):
-    assert_quiet(judge_large(never_alerts, 5000.0, merchant_name=missing, name="UNKNOWN STORE #1"))
+def test_a_merchant_without_a_name_is_not_new(never_alerts, missing):
+    for channel in ("in store", "online"):
+        assert_limit(never_alerts, 200, merchant_name=missing, name="UNKNOWN #1", payment_channel=channel, **GAS)
 
 
-def test_a_category_the_user_never_bought_in_is_judged_like_any_other(never_alerts):
-    travel = {"primary": "TRAVEL", "detailed": "TRAVEL_FLIGHTS"}
-    assert_raised(judge_large(never_alerts, 600.0, personal_finance_category=travel))
-    assert_quiet(judge_large(never_alerts, 599.99, personal_finance_category=travel))
+@pytest.mark.parametrize("detailed", [
+    "GENERAL_SERVICES_AUTOMOTIVE", "TRANSPORTATION_PARKING", "TRANSPORTATION_TOLLS", "TRANSPORTATION_PUBLIC_TRANSIT",
+    "TRANSPORTATION_TAXIS_AND_RIDE_SHARES", "TRANSPORTATION_BIKES_AND_SCOOTERS", "TRANSPORTATION_OTHER_TRANSPORTATION"])
+def test_only_fuel_gets_the_gas_limits(never_alerts, detailed):
+    for channel in ("in store", "online"):
+        assert_limit(never_alerts, 400, payment_channel=channel, **plaid_category(detailed))
+    # Nor does it count as an earlier fuel purchase.
+    repair = plaid_purchase("repair", 100.0, "2026-02-10", merchant_name="Garage", **plaid_category(detailed))
+    assert_raised(judge_large(never_alerts, 75.0, earlier=[START, repair], payment_channel="online", **GAS))
 
 
 def test_a_new_card_gets_no_large_purchase_alert(never_alerts):

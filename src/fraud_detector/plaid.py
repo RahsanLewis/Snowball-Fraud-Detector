@@ -8,8 +8,9 @@ Plaid's ``personal_finance_category`` is mapped onto the dataset's 14 categories
 categories are the same in Plaid's v1 and v2 taxonomies, so one mapping serves both. Several
 matches are weak; they are listed in the README's limits.
 
-Plaid's ``payment_channel`` is used only to pick between a category's ``_net`` and ``_pos`` form.
-The model's own payment channel feature is still read off the mapped category, as in training.
+Plaid's ``payment_channel`` picks between a category's ``_net`` and ``_pos`` form, and is carried
+through as ``channel`` for the large purchase rule. The model's own payment channel feature is still
+read off the mapped category, as in training.
 """
 
 from __future__ import annotations
@@ -61,6 +62,10 @@ SPLIT_BY_CHANNEL = {"grocery", "shopping", "misc"}
 # With no usable channel a purchase counts as in store, except at these.
 ONLINE_WITHOUT_A_CHANNEL = {"GENERAL_MERCHANDISE_ONLINE_MARKETPLACES"}
 
+# The only purchases the large purchase rule judges as fuel. The rest of gas_transport (parking, tolls,
+# transit, taxis, car repairs) can normally cost more, so the rule judges it as misc.
+FUEL_DETAILED = {"TRANSPORTATION_GAS"}
+
 # Why a transaction was skipped.
 NOT_A_CARD_PURCHASE = "not a card purchase"
 RENT = "rent"
@@ -69,7 +74,8 @@ REPLACED_BY_POSTED = "pending, replaced by its posted transaction"
 UNRECOGNISED_CATEGORY = "unrecognised category"
 
 TIMELINE_COLUMNS = [
-    "transaction_id", TIME_COLUMN, "cc_num", "merchant", "merchant_name", "category", "amt", "confidence_level",
+    "transaction_id", TIME_COLUMN, "cc_num", "merchant", "merchant_name", "category", "limit_category", "channel",
+    "amt", "confidence_level",
 ]
 SKIPPED_COLUMNS = ["transaction_id", "reason", "plaid_category"]
 
@@ -111,6 +117,13 @@ def map_category(primary: str | None, detailed: str | None, payment_channel: str
     return family + ("_net" if online else "_pos"), ""
 
 
+def limit_category(category: str, detailed: str | None = None) -> str:
+    """The row of the large purchase rule's limits for a dataset category: online and in store share one."""
+    if category == "gas_transport" and detailed not in FUEL_DETAILED:
+        return "misc"
+    return category.removesuffix("_net").removesuffix("_pos")
+
+
 def adapt_transactions(transactions: list[dict[str, Any]]) -> AdaptedTransactions:
     """Plaid transactions as a timeline for ``build_base_features`` and ``build_personal_features``.
 
@@ -118,7 +131,9 @@ def adapt_transactions(transactions: list[dict[str, Any]]) -> AdaptedTransaction
     purchase, sorted by date, and carries ``transaction_id`` through. Plaid's ``account_id`` stands
     in for the card number and the merchant's name groups history; neither is a model input.
     ``merchant`` falls back to the raw description when Plaid names no merchant; ``merchant_name``
-    is Plaid's own name or missing, for the habit rule, which must not run on a raw description.
+    is Plaid's own name or missing, for the alert rules, which must not run on a raw description.
+    ``limit_category`` and ``channel`` are for the large purchase rule; ``channel`` is "online",
+    "in store" or missing when Plaid does not say. None of the three is a model input.
 
     The date is the day the purchase was authorised, or the day it posted when Plaid has no
     authorisation date. There is no time of day, so build history with ``to_the_day=True``.
@@ -152,6 +167,8 @@ def adapt_transactions(transactions: list[dict[str, Any]]) -> AdaptedTransaction
                 transaction.get("merchant_name") or transaction.get("name"),
                 (transaction.get("merchant_name") or "").strip() or None,
                 category,
+                limit_category(category, detailed),
+                channel if (channel := transaction.get("payment_channel")) in ("online", "in store") else None,
                 float(transaction["amount"]),
                 plaid_category.get("confidence_level"),
             )
