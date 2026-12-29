@@ -6,32 +6,32 @@ Flags suspicious card purchases for users of [Snowball](https://github.com/Rahsa
 
 ## Results
 
-On 555,719 test transactions held out by date, with all alert rules on:
+The best benchmark model isn't the one in the demo. Here is why. The test data is **simulated**, so expect lower results on real purchases.
 
-| Recall | Precision |
-|---|---|
-| **47.2%** of frauds caught | **83.6%** of alerts were fraud |
+1. **Best case:** knowing each purchase's time, the benchmark caught **92.3%** of fraud, and 85.3% of its alerts were fraud (precision).
+2. **Plaid, the bank data service, often gives no time.** The version for real use drops it: **65.1%** caught.
+3. **Simulated fraud has unrealistic patterns.** On one person's real card data, that version raised 5 alerts, all false. I traced them to patterns such as small gas purchases nearly always being fraud.
+4. **To stop those false alerts,** I added alert rules, which cut the 5 to 0. Retraining to rely less on the patterns cut false alerts per user in testing from **0.280 to 0.219**.
+5. **Fewer false alarms cost recall.** The deployed demo model catches **47.2%** of fraud at **83.6%** precision, down from 61.4% before retraining with the same rules. This was a deliberate trade.
 
-**The data is simulated**, so expect lower results on real purchases. Fraud is only 0.39% of the test data.
-
-An earlier model caught 61.4%, partly by learning quirks of the simulation, such as flagging a $9 gas purchase. I retrained it to rely less on them and accepted the lower recall. [Why, and what it cost](docs/model.md).
+Sources: [notebook 03](notebooks/03_personal_layer.ipynb), [model details](docs/model.md).
 
 ## How it works
 
-1. **Base model:** judges a purchase on its own details, such as amount, category and date. It uses only fields that Plaid, the bank data service, provides.
+1. **Base model:** judges a purchase on its own details, such as amount, category and date. It uses only fields that Plaid provides.
 2. **Personal layer:** compares the purchase with the user's own history, such as usual amounts and recent spending. It is trained together with the base model as one XGBoost model.
 3. **Explanation layer:** code turns the model's top reasons into plain facts, and Claude writes a short alert from them. Two checks reject invented figures or reasons, and a template takes over if either fails.
 
-Three [alert rules](docs/alert-rules.md) run after the model. For example, a purchase far larger than the user's usual ones can alert even if the model missed it.
+Three [alert rules](docs/alert-rules.md) run after the model. For example, an unusually large purchase can alert even if the model missed it.
 
 The public demo runs the model and the rules, but uses the template instead of Claude.
 
 ## Key limits
 
 - **Small frauds are mostly missed.** In validation, the model caught about 4% of frauds under $60.
-- **$300 in-store grocery purchases often alert.** About 94% do at a merchant new to the card, because of how the training data simulates grocery fraud.
-- **Not proven on real fraud.** An earlier model ran on one person's real card data, which had no known fraud.
-- **No alerts on a card's first day.** Without earlier purchases there is nothing to compare against.
+- **$300 in-store grocery purchases often alert.** About 94% do at a merchant new to the card, because of how grocery fraud is simulated.
+- **Not proven on real fraud.** The real card data had no known fraud, and the retrained model has no recorded result on it.
+- **No alerts on a card's first day.** There is nothing to compare against.
 - **Only the demo is public.** The API that scores a full Plaid history runs locally.
 
 ## Quick start
