@@ -2,7 +2,7 @@
 
 ## Goal
 
-Real-time fraud detection for users of the Snowball debt app. Three parts are planned:
+Fraud detection for users of the Snowball debt app. Three parts are planned:
 
 1. **Base model**: an XGBoost model trained on a public card fraud dataset, shared by all users.
 2. **Personal layer**: learns each user's own habits from their Plaid transactions.
@@ -37,6 +37,8 @@ Known quirks:
 - **A detailed category Plaid adds later follows its primary category; a new primary category is skipped** as "unrecognised category", so a change to Plaid's list shows up in the skipped transactions. A transaction with no category goes to `misc`.
 - **The Plaid adapter dates a transaction by `authorized_date`, falling back to `date`,** and names the merchant by `merchant_name`, falling back to `name`. `account_id` stands in for the card number. `transaction_id` is carried through. Its timeline has no time of day, so history is built on the "to the day" clock.
 - **A pending transaction is dropped when a posted one's `pending_transaction_id` points to it.** Plaid gives the two different ids, and keeping both would count one purchase twice in history.
+- **One purchase alerts the user once, and the Snowball app makes sure of it, not this API.** The API stores nothing, so `/score` can flag a pending charge and later its posted replacement, often at a different amount. The app saves the alerts: when a charge posts, it uses `pending_transaction_id` to move the existing alert to the new id and keeps the user's answer (`recordAlerts` in `src/lib/fraud-alerts.ts` of Snowball-Debt-Payoff).
+  - Known gap: if Plaid sends the posted charge without that link, the user can get a second alert.
 - **The saved model is the date-only base + personal model**, since Plaid always gives a date. `scripts/train_model.py` trains it and saves the model, its alert threshold and its feature list to `models/base_personal_date_only_v2/`. The script loads the saved model back and fails unless its validation results equal notebook 05's; when the notebook's numbers change, update the ones in the script. It never opens the test file.
 - **The saved model is trained without the two most unrealistic patterns.** Fraud-only cards are left out of training, a higher amount can never lower the score (`higher_amount_never_safer` in `train_model`), and early stopping and the threshold use validation without gas fraud and fraud-only cards. See [docs/adr/0003-retrain-without-unrealistic-patterns.md](docs/adr/0003-retrain-without-unrealistic-patterns.md), which also says how to go back. The code is in `patterns.py`.
   - $9 of gas at a new station must not alert; $439 of online gas at a new merchant must. Tests check both, also through `/demo/score`.
@@ -168,7 +170,6 @@ From `notebooks/01_explore_dataset.ipynb`: 84.6% of fraud falls between 22:00 an
 - The Plaid category mapping has been run on one person's real data only, with no known fraud. Its weak matches are listed in [docs/plaid.md](docs/plaid.md); how well they score is unknown.
 - How to catch a burst of spending. The model misses most purchases in a made-up two-day burst.
 - The Plaid adapter ignores `authorized_datetime`, so the with-hour models cannot be fed from Plaid yet.
-- A pending charge is scored when it arrives and its posted replacement is scored again, often at a different amount. Whether one purchase should be able to alert twice is undecided.
 - Scoring rebuilds a user's whole history on every call. Fine for one user; untested at volume.
 - How to catch fraud on a card's first day. The no-history rule stays silent there, and the dataset has no fraud on a normal card's first day to learn from.
 - In-store grocery purchases of about $240 and up still alert, because all in-store grocery fraud in the dataset is $237 to $398. Leaving that fraud out cuts recall to 27%. About 94% of $300 purchases at a merchant new to the card alert.
