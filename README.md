@@ -24,6 +24,9 @@ Notebooks:
 - `notebooks/02_baseline_xgboost.ipynb`: baseline XGBoost base model on Plaid-available features, with and without hour of day.
 - `notebooks/03_personal_layer.ipynb`: personal layer features from each cardholder's own history, compared with the base model.
 - `notebooks/04_explanation_layer.ipynb`: explanation layer. Finds each alert's top reasons and has an LLM write a short alert from them.
+- `notebooks/05_retrain_without_unrealistic_patterns.ipynb`: finds the unrealistic patterns in the dataset, compares ways to remove their effect, and tests the model now in use.
+
+Notebooks 02 to 04 describe the models before that retrain.
 
 The notebooks only show results. The logic is in the `fraud_detector` package under `src/`, which `requirements.txt` installs in editable mode:
 
@@ -31,6 +34,7 @@ The notebooks only show results. The logic is in the `fraud_detector` package un
 - `features.py`: base model features, personal layer features, and the checks that no history feature sees the present or the future.
 - `training.py`: the time split and the XGBoost settings.
 - `evaluation.py`: alert threshold for a precision floor, precision, recall and PR AUC.
+- `patterns.py`: the dataset's unrealistic patterns, how much a model leans on them, and final alerts for the whole dataset.
 - `reasons.py`: top reasons as plain facts, and the template alert. No LLM.
 - `explanations.py`: the LLM alert, its two checks and the fallback to the template.
 - `plaid.py`: Plaid adapter. Turns Plaid transactions into the timeline the features read, and skips what is not a card purchase.
@@ -48,7 +52,48 @@ To save a model that can score Plaid transactions:
 .venv/bin/python scripts/train_model.py
 ```
 
-It trains the date-only base model plus personal layer as notebook 03 does, saves the model, its alert threshold and its feature list to `models/base_personal_date_only/`, and fails if the saved model's test results differ from notebook 03's. That one model is committed to git because the [public demo](#public-demo-api) runs on it, so a fresh clone already has it and retraining changes tracked files. `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
+It trains the date-only base model plus personal layer, saves the model, its alert threshold and its feature list to `models/base_personal_date_only_v2/`, and fails if the saved model's validation results differ from notebook 05's. It never opens the test file. The model is committed to git because the [public demo](#public-demo-api) runs on it, so a fresh clone already has it and retraining changes tracked files. The model before it is kept too: see [The model in use](#the-model-in-use). `score_plaid_transactions` in `scoring.py` then gives each card purchase a fraud score and an alert yes/no.
+
+## The model in use
+
+The previous model flagged a $9 gas purchase at a new station, because all gas fraud in the dataset is $6 to $25 and normal gas starts at $17. The model in use was retrained so that quirk, and similar ones, no longer decide the score:
+
+- Cards that only ever commit fraud are left out of training.
+- A higher amount can never lower the score, everything else equal.
+- The threshold is chosen on validation without the two most unrealistic patterns: gas fraud, and cards that only commit fraud.
+
+**It catches less fraud.** With all alert rules on:
+
+| | Previous model | Model in use |
+|---|---|---|
+| **Test file (194 days)** | | |
+| Precision | 83.8% | 83.6% |
+| Recall | 61.4% | **47.2%** |
+| False alerts per user | 0.280 | 0.219 |
+| **Test file, without the two most unrealistic patterns** | | |
+| Precision | 81.5% | 82.7% |
+| Recall | 60.7% | **51.8%** |
+| **Validation (80 days)** | | |
+| Precision | 86.3% | 87.0% |
+| Recall | 66.1% | **48.4%** |
+| False alerts per user | 0.131 | 0.090 |
+| **Validation without the two most unrealistic patterns** | | |
+| Precision | 83.2% | 85.7% |
+| Recall | 64.8% | **54.2%** |
+
+- $9 of gas at a new station no longer alerts. $439 of gas bought online at a new merchant still does, through the [large purchase rule](#alerts-on-unusually-large-purchases).
+- The test file was scored once, after the model and threshold were fixed.
+- Neither model reaches 90% precision here. The threshold gives the model alone 90% on validation, and the large purchase rule then adds false alerts.
+
+### Known limits of the training data
+
+Leaving out two patterns does not make the rest true to life:
+
+- **$300 in-store grocery purchases still alert.** About 94% of them do at a merchant new to the card, because all in-store grocery fraud in the dataset is $237 to $398. Leaving that fraud out of training as well cut recall on validation without the two most unrealistic patterns to 27%.
+- **Small frauds are almost all missed.** On that same data the model in use catches 4% of frauds under $60 (previous model at a matching threshold: 22%). Real thieves do test cards with small charges.
+- **Fraud in other categories also sits in narrow ranges**, such as $718 to $1,295 for online shopping.
+
+The previous model is kept unmodified in `models/base_personal_date_only/`. [docs/adr/0003-retrain-without-unrealistic-patterns.md](docs/adr/0003-retrain-without-unrealistic-patterns.md) says why this fix was chosen and how to go back. Notebook 05 holds the evidence.
 
 ## Scoring API
 
@@ -163,11 +208,11 @@ The purchase is judged against six months of history of an invented shopper, in 
 
 These come from the model and its simulated training data, and the demo does not hide them:
 
-- **A larger amount can score lower.** A $400 in-store grocery purchase scores 0.99 and a $1,000 one 0.06. The $1,000 one still alerts, through the [large purchase rule](#alerts-on-unusually-large-purchases).
-- **The model never flagged some categories** in a check of 12 amounts from $1 to $1,000: restaurants, travel and in-store shopping. Alerts there come from the large purchase rule.
+- **In-store groceries alert from about $240**, even at the shopper's usual grocer. In the training data, all in-store grocery fraud is $237 to $398. See [Known limits of the training data](#known-limits-of-the-training-data).
+- **The model never flagged some categories** in a check of amounts from $20 to $1,000: travel and in-store shopping. Alerts there come from the large purchase rule.
 - **Most limits of the large purchase rule start at $420**, even where the table says less, because the purchase must be twice the shopper's largest, $210. A new merchant with an unusual channel is the exception: $439 of gas bought online alerts, and so would $90.
-- **Small gas station charges alert**, as described in [No alerts on a user's habits](#no-alerts-on-a-users-habits). At the shopper's usual station the habit rule stops most of them.
-- **Having used the merchant before barely changes the score**, and often raises it slightly. Its clearest effects are through the habit rule and the large purchase rule.
+- **`habit_rule_applied` is always false in practice.** The model no longer flags the shopper's small regular purchases, so the habit rule has nothing to stop.
+- **Having used the merchant before barely changes the score**, and often raises it slightly. Its clearest effect is through the large purchase rule.
 - **Online or in store changes the category only for groceries and shopping.** Elsewhere it picks which merchant the shopper used before, and can lower the large purchase rule's limit.
 - **`not_enough_history` is always false**, because the shopper has a history.
 
@@ -201,29 +246,29 @@ The models were trained on card purchases, so the Plaid adapter passes on card p
 
 ### Tested on one person's real data
 
-The automated tests use made-up transactions. The Plaid adapter, category mapping and saved model have also been run on one person's real card data:
+The automated tests use made-up transactions. The Plaid adapter, category mapping and the previous saved model have also been run on one person's real card data:
 
 - **Before the first-day and habit rules below:** 5 alerts out of 217 purchases, all false.
 - **After them:** 0 alerts out of 222 purchases.
 
-This is one user with no known fraud. It shows fewer false alerts, not that the system catches real fraud, and the rules were designed after seeing those false alerts. The large purchase rule was added later and has not been run on this data.
+This is one user with no known fraud. It shows fewer false alerts, not that the system catches real fraud, and the rules were designed after seeing those false alerts. The large purchase rule and the model now in use came later, and neither has a recorded result on this data.
 
 ### Spending bursts are mostly missed
 
-In made-up tests of a burst of six purchases over two days, by 50 users with six months of history, four of the six never alerted. Every burst raised at least one alert, from its large grocery or online purchase. The first-day and habit rules below did not cause the misses: the model scored those purchases low.
+In made-up tests of a burst of six purchases over two days, by 50 users with six months of history, scored with the previous model, four of the six never alerted. Every burst raised at least one alert, from its large grocery or online purchase. The first-day and habit rules below did not cause the misses: the model scored those purchases low.
 
 ### No alerts on a card's first day
 
-A purchase on a card (a Plaid `account_id`) with no purchase on an earlier day is scored but never alerted on, and `/score` marks it `not_enough_history`. In the training data, every fraud with no history is on a card that only ever commits fraud, which is a simulator artefact. The model learned that no history means fraud, and scored ordinary first purchases high.
+A purchase on a card (a Plaid `account_id`) with no purchase on an earlier day is scored but never alerted on, and `/score` marks it `not_enough_history`. In the dataset, every fraud with no history is on a card that only ever commits fraud, which is a simulator artefact. The previous model learned from those cards that no history means fraud: with no rule, 58% of ordinary validation purchases would alert if they were a card's first (at notebook 05's threshold for it). They are now left out of training, and that falls to 0%. The rule is kept as a safeguard, because the dataset cannot show how real new cards behave.
 
 - **Blind spot: real fraud on a card's first day gets no alert**, however high its score. This covers every purchase that day, and applies to each account separately, even if the user's other accounts have long histories. Skipped transactions do not count as history.
 - **Sending only new transactions silences alerts.** History comes from the request alone, so a request without earlier purchases makes every account look new.
-- **Cost on validation:** recall falls from 71.5% to 66.3% and precision from 90.1% to 89.4%, at the same threshold. All 59 lost catches are on fraud-only cards. No false alert is removed there, because the validation data has no normal card with an empty history; the benefit is on real cards.
-- The test results in the notebooks and in the saved model's details are measured without this rule or the two rules below.
+- **Cost on validation:** 3 frauds missed, all on fraud-only cards. No false alert is removed there, because the validation data has no normal card with an empty history.
+- Results in notebooks 02 to 04 and in the saved models' details are measured without this rule or the two rules below. Notebook 05's are measured with all three.
 
 ### No alerts on a user's habits
 
-The model flags nearly every small gas station purchase, because Sparkov has no normal ones under $17, and a long record of buying lunch there does not lower the score. So a purchase that would have alerted does not when:
+The previous model flagged nearly every small gas station purchase, and a long record of buying lunch there did not lower the score. The model in use does not, so on validation this rule now stops 1 false alert and no correct one. It is kept as a safeguard for real cards. A purchase that would have alerted does not when:
 
 - it is $100 or less,
 - Plaid gave a `merchant_name`, and
@@ -234,12 +279,11 @@ Visits at other amounts, such as fuel at the same station, neither count nor can
 - **The first visits still alert**, until there are 3 earlier days. A purchase whose merchant Plaid did not name always can.
 - **Blind spot: fraud repeated at one merchant goes quiet from the fourth day.** Earlier visits count even if they alerted, because the API is not told which purchases were confirmed as fraud.
 - **Blind spot: a stolen card used where the user often shops, for a usual amount of $100 or less, gets no alert.** Broad names such as online marketplaces make this likelier.
-- **Cost on validation**, on top of the first-day rule: 2 more frauds missed ($21 and $24) and 1 false alert removed. Recall falls from 66.3% to 66.1%; precision goes from 89.4% to 89.5%.
-- **That cost may be understated.** The $100 limit was chosen after seeing these results, each simulated user has one card so counting across cards is untested there, and simulated fraud does not imitate habits. The gain is expected on real purchases, since the dataset has no small gas habits.
+- **Its cost may be understated.** The $100 limit was chosen after seeing validation results, each simulated user has one card so counting across cards is untested there, and simulated fraud does not imitate habits.
 
 ### Alerts on unusually large purchases
 
-The model learned the amounts Sparkov's fraud uses, so amounts far above them score low. In-store grocery fraud runs from $237 to $398 in training: on validation purchases at new merchants, changing the amount to $400 alerted every time, and to $1,000 only 2% of the time. It also ignores some odd combinations: $439 of gas bought online scores 0.007 for the demo shopper. So a purchase the model did not flag still alerts when all of these hold:
+The model never lowers a score because the amount is higher, but it still ignores some odd combinations: $439 of gas bought online scores 0.15 for the demo shopper, well below the threshold of 0.48. So a purchase the model did not flag still alerts when all of these hold:
 
 - it is at or above the limit for its category, merchant and channel, in the table below,
 - it is at least twice the user's largest earlier purchase in that category; with none there, this check is skipped,
@@ -271,16 +315,16 @@ The limits are set in one place, `PURCHASE_LIMITS` in `scoring.py`.
 
 | | No rule | Flat $500 (before) | Per category (now) |
 |---|---|---|---|
-| Frauds caught | 749 | 749 | 749 |
-| False alerts | 88 | 95 | 119 |
-| Precision | 89.5% | 88.7% | 86.3% |
-| Recall | 66.1% | 66.1% | 66.1% |
-| False alerts per user | 0.097 | 0.105 | 0.131 |
-| Added false alerts per user in the year after the wait | 0 | 0.32 | 0.44 |
+| Frauds caught | 548 | 548 | 548 |
+| False alerts | 53 | 59 | 82 |
+| Precision | 91.2% | 90.3% | 87.0% |
+| Recall | 48.4% | 48.4% | 48.4% |
+| False alerts per user | 0.058 | 0.065 | 0.090 |
+| Added false alerts per user in the year after the wait | 0 | 0.33 | 0.44 |
 
-- That is 24 more false alerts than the flat rule, 15 on travel and 9 on shopping, and no extra fraud caught.
-- The last row covers each normal user's first year after the 60-day wait, partly on data the model was trained on. The model alone gives 0.34 there, so the rule more than doubles false alerts for newer users.
-- Without the check against any category, the rule would catch 6 more frauds and add 70 false alerts instead of 31, and 1.12 per user in that year. It was rejected for going over the agreed limit of 0.5.
+- That is 23 more false alerts than the flat rule, 15 on travel and 8 on shopping, and no extra fraud caught.
+- The last row covers each normal user's first year after the 60-day wait, partly on data the model was trained on.
+- Without the check against any category, the rule would add more than twice as many false alerts, and 1.12 per user in that year (measured with the previous model). It was rejected for going over the agreed limit of 0.5.
 - These results were seen before the rule was settled, so they are not an unbiased estimate.
 
 **What Sparkov cannot test:**

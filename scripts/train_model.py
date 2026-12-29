@@ -90,7 +90,7 @@ def main() -> int:
         expected = NOTEBOOK_05.get(name)
         matches = expected is not None and round(value, 4) == expected
         mismatches += [] if matches else [name]
-        print(f"{name:<34}{value:>10.4f}{expected if expected is not None else '-':>14}{'' if matches else '   <- differs'}")
+        print(f"{name:<34}{value:>10.4f}{'-' if expected is None else expected:>14}{'' if matches else '   <- differs'}")
     if loaded.features != features or loaded.threshold != threshold or loaded.clock != clock:
         mismatches.append("saved details")
     if mismatches:

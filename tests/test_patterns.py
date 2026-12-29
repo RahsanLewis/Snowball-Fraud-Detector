@@ -70,7 +70,7 @@ def test_the_previous_model_breaks_that_rule_so_the_test_above_can_fail(inputs):
 def test_training_can_leave_rows_out_and_never_score_a_higher_amount_lower(labelled_timeline, inputs):
     timeline = labelled_timeline.assign(  # fraud only at middling amounts, so an ordinary model learns a band
         is_fraud=labelled_timeline["amt"].between(100, 200).astype(int))
-    dataset = make_dataset(timeline, 2400, inputs[[*DATE_ONLY_FEATURES, "hour"]], {"to the day": inputs[PERSONAL_FEATURES]})
+    dataset = make_dataset(timeline, 2400, inputs[DATE_ONLY_FEATURES], {"to the day": inputs[PERSONAL_FEATURES]})
     spec = (dataset, DATE_ONLY_MODEL_FEATURES, "to the day")
     rows = inputs[DATE_ONLY_MODEL_FEATURES]
 
@@ -93,7 +93,8 @@ def test_both_saved_models_load_and_differ_only_as_intended():
 
 
 # Six months of ordinary fuel, groceries and one $300 purchase.
-HISTORY = [plaid_purchase(f"fuel {n}", 38.0 + n, f"2026-0{n}-05", merchant_name="Usual Gas", **GAS) for n in range(1, 7)]
+HISTORY = [plaid_purchase(f"fuel {n}", 38.0 + n, f"2026-0{n}-05", merchant_name="Usual Gas", **GAS)
+           for n in range(1, 7)]
 HISTORY += [plaid_purchase(f"food {n}", 60.0 + n, f"2026-0{n}-12") for n in range(1, 7)]
 HISTORY.append(plaid_purchase("sofa", 300.0, "2026-03-20", merchant_name="Sofa Store"))
 
