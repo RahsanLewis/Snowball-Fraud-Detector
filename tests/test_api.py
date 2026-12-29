@@ -323,8 +323,9 @@ def test_an_alert_the_large_purchase_rule_raised_gives_its_own_reasons_and_never
     assert quiet["status"] == "not_an_alert"
     assert (answer["status"], answer["written_by"]) == ("explained", "template")
     assert answer["reasons"] == [
-        "The amount is 4.0 times your largest earlier purchase on the cards we checked.",
+        "The amount is 4.0 times your largest earlier grocery purchase on the cards we checked.",
         "You have no earlier purchase under this merchant's name on the cards we checked.",
+        "The amount is at or above our $300 limit for grocery purchases like this one.",
         "A rule about unusually large purchases flagged this charge. Its score alone did not.",
     ]
     assert answer["alert_text"].startswith("A $1,000.00 in-store grocery charge on Friday, April 10, 2026 was flagged")

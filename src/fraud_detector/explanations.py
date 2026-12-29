@@ -49,7 +49,7 @@ from fraud_detector.reasons import (  # some only so notebooks and tests can imp
     reasons_for_alerts, summary_for, template_alert, top_reasons, transaction_summary,
 )
 from fraud_detector.scoring import (
-    SavedModel, largest_earlier_purchase, model_inputs, score_plaid_transactions,
+    SavedModel, judge_large_purchases, model_inputs, score_plaid_transactions,
 )
 
 MODEL = "claude-opus-5-6"
@@ -334,9 +334,9 @@ def explain_plaid_transactions(
     alerts: dict[int, Alert] = {}
     by_rule = [row for row in alert_rows if scored.at[row, "large_purchase_rule_applied"]]
     if by_rule:
-        largest_earlier = largest_earlier_purchase(adapted.timeline)
+        judged = judge_large_purchases(adapted.timeline)
         for row in by_rule:
-            reasons = large_purchase_reasons(adapted.timeline.at[row, "amt"], largest_earlier[row])
+            reasons = large_purchase_reasons(judged.loc[row])
             text = template_alert(summary_for(adapted.timeline, row, time_known=False), reasons)
             alerts[row] = Alert(text, "template", reasons, "raised by the large purchase rule, not the model")
     by_model = [row for row in alert_rows if row not in by_rule]

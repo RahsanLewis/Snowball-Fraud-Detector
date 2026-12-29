@@ -41,7 +41,7 @@ from fraud_detector.reasons import (
     contributions, large_purchase_reasons, reasons_for_alerts, summary_for, template_alert,
 )
 from fraud_detector.scoring import (
-    DATE_ONLY_MODEL_DIR, DETAILS_FILE, MODEL_FILE, SavedModel, largest_earlier_purchase, load_model, model_inputs,
+    DATE_ONLY_MODEL_DIR, DETAILS_FILE, MODEL_FILE, SavedModel, judge_large_purchases, load_model, model_inputs,
     score_plaid_transactions,
 )
 
@@ -106,7 +106,7 @@ def score_demo_purchase(purchase: DemoPurchase, saved: SavedModel) -> DemoScore:
     if alert or habit_rule_applied:
         timeline = adapt_transactions(transactions).timeline  # same rows, in the same order, as ``scored``
         if large_purchase_rule_applied:
-            reasons = large_purchase_reasons(timeline.at[row, "amt"], largest_earlier_purchase(timeline)[row])
+            reasons = large_purchase_reasons(judge_large_purchases(timeline).loc[row])
         else:
             inputs = model_inputs(timeline, saved)[saved.features].loc[[row]]
             to_the_day = saved.clock is None or CLOCKS[saved.clock]

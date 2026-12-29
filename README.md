@@ -163,12 +163,12 @@ The purchase is judged against six months of history of an invented shopper, in 
 
 These come from the model and its simulated training data, and the demo does not hide them:
 
-- **A larger amount can score lower.** A $400 in-store grocery purchase scores 0.99 and a $1,000 one 0.06. At a new merchant the $1,000 one still alerts, through the [large purchase rule](#alerts-on-unusually-large-purchases). At the shopper's usual grocer it does not.
+- **A larger amount can score lower.** A $400 in-store grocery purchase scores 0.99 and a $1,000 one 0.06. The $1,000 one still alerts, through the [large purchase rule](#alerts-on-unusually-large-purchases).
 - **The model never flagged some categories** in a check of 12 amounts from $1 to $1,000: restaurants, travel and in-store shopping. Alerts there come from the large purchase rule.
-- **Every purchase of $500 or more at a new merchant alerts**, because the shopper's largest purchase is $210.
+- **Most limits of the large purchase rule start at $420**, even where the table says less, because the purchase must be twice the shopper's largest, $210. A new merchant with an unusual channel is the exception: $439 of gas bought online alerts, and so would $90.
 - **Small gas station charges alert**, as described in [No alerts on a user's habits](#no-alerts-on-a-users-habits). At the shopper's usual station the habit rule stops most of them.
 - **Having used the merchant before barely changes the score**, and often raises it slightly. Its clearest effects are through the habit rule and the large purchase rule.
-- **Online or in store changes the category only for groceries and shopping.** Elsewhere it only picks which merchant the shopper used before.
+- **Online or in store changes the category only for groceries and shopping.** Elsewhere it picks which merchant the shopper used before, and can lower the large purchase rule's limit.
 - **`not_enough_history` is always false**, because the shopper has a history.
 
 ### How it is deployed on Render
@@ -179,7 +179,7 @@ To set it up again from scratch:
 
 1. Sign in to Render and choose **New > Blueprint**.
 2. Connect this repository. Render reads `render.yaml`. Check that the plan says Free, then apply it. There are no secrets to enter.
-3. Watch the build. It ends by scoring nine example purchases, and fails if any result differs from the Mac that trained the model.
+3. Watch the build. It ends by scoring ten example purchases, and fails if any result differs from the Mac that trained the model.
 4. Check the live service from your own machine:
 
    ```bash
@@ -239,37 +239,63 @@ Visits at other amounts, such as fuel at the same station, neither count nor can
 
 ### Alerts on unusually large purchases
 
-The model learned the amounts Sparkov's fraud uses, so amounts far above them score low. In-store grocery fraud runs from $237 to $398 in training: on validation purchases at new merchants, changing the amount to $400 alerted every time, and to $1,000 only 2% of the time. So a purchase the model did not flag still alerts when:
+The model learned the amounts Sparkov's fraud uses, so amounts far above them score low. In-store grocery fraud runs from $237 to $398 in training: on validation purchases at new merchants, changing the amount to $400 alerted every time, and to $1,000 only 2% of the time. It also ignores some odd combinations: $439 of gas bought online scores 0.007 for the demo shopper. So a purchase the model did not flag still alerts when all of these hold:
 
-- it is at least $500,
-- it is at least twice the user's largest purchase on any earlier day,
-- Plaid gave a `merchant_name` the user has never paid on an earlier day, and
+- it is at or above the limit for its category, merchant and channel, in the table below,
+- it is at least twice the user's largest earlier purchase in that category; with none there, this check is skipped,
+- it is at least twice the user's largest earlier purchase in any category; this check is skipped for a new merchant with an unusual channel, and
 - the user's first purchase was at least 60 days before.
 
-"The user" means every card in the request. The score is unchanged, and the first-day rule still wins.
+| Category | Usual channel | Merchant used before | New merchant | New merchant, unusual channel |
+|---|---|---|---|---|
+| Fuel | in store | $200 | $150 | $75 |
+| Groceries | in store | $500 | $300 | $200 |
+| Food and dining | in store | $400 | $250 | $150 |
+| Personal care | in store | $400 | $250 | $150 |
+| Health and fitness | in store | $600 | $400 | $250 |
+| Entertainment | either | $500 | $300 | - |
+| Kids and pets | either | $500 | $300 | - |
+| Misc | either | $750 | $400 | - |
+| Shopping | either | $1,000 | $500 | - |
+| Home | either | $1,500 | $800 | - |
+| Travel | online | $2,000 | $1,000 | $800 |
 
-**The benefit is unproven on Sparkov.** On validation the rule caught no extra fraud. It could hardly do so: the simulator's largest fraud is about $1,376, and no missed fraud of $500 or more on a normal card was above 1.34 times that user's largest purchase. The rule is a safety net for a case the dataset does not contain.
+The limits are set in one place, `PURCHASE_LIMITS` in `scoring.py`.
 
-What it costs, by days of history required, measured without the test file:
+- "Earlier" means on an earlier day, on any card in the request. The score is unchanged, and the first-day rule still wins.
+- Online and in-store purchases of a category share one row and one largest purchase.
+- Only purchases Plaid calls `TRANSPORTATION_GAS` are fuel. Parking, tolls, transit, taxis and car repairs use the Misc row, for limits and history.
+- A merchant Plaid did not name is not treated as new, so the "used before" limit applies. A channel Plaid did not give is not treated as unusual.
 
-| Wait | Extra fraud (validation) | Extra false alerts (validation) | Precision | Recall | Extra false alerts per normal user in the year after the wait |
-|---|---|---|---|---|---|
-| 30 days | 0 | 7 | 88.7% | 66.1% | 0.44 |
-| **60 days (used)** | 0 | 7 | 88.7% | 66.1% | 0.33 |
-| 90 days | 0 | 7 | 88.7% | 66.1% | 0.23 |
+**On Sparkov the rule only costs.** `scripts/measure_large_purchase_rule.py` compares it on validation (80 days, 908 normal users, 1,133 frauds) with the flat rule it replaced, which was $500 or more at a new merchant:
 
-- Without the rule, precision is 89.5% and recall 66.1%. Validation cannot tell the waits apart, because its users already have long histories.
-- **It about doubles false alerts for newer users.** The model alone gives 0.34 per user in that same year, partly on data it was trained on. The rate falls as history grows, to 0.04 a year on validation.
-- Over the whole train file, the 60-day rule fired on 307 legitimate purchases and 2 frauds.
-- Sixty days was chosen as a compromise: many banks give Plaid only about 90 days of transactions, so a longer wait could keep the rule silent for months. The limits were chosen after seeing these results, and counting across cards is untested because each simulated user has one.
+| | No rule | Flat $500 (before) | Per category (now) |
+|---|---|---|---|
+| Frauds caught | 749 | 749 | 749 |
+| False alerts | 88 | 95 | 119 |
+| Precision | 89.5% | 88.7% | 86.3% |
+| Recall | 66.1% | 66.1% | 66.1% |
+| False alerts per user | 0.097 | 0.105 | 0.131 |
+| Added false alerts per user in the year after the wait | 0 | 0.32 | 0.44 |
+
+- That is 24 more false alerts than the flat rule, 15 on travel and 9 on shopping, and no extra fraud caught.
+- The last row covers each normal user's first year after the 60-day wait, partly on data the model was trained on. The model alone gives 0.34 there, so the rule more than doubles false alerts for newer users.
+- Without the check against any category, the rule would catch 6 more frauds and add 70 false alerts instead of 31, and 1.12 per user in that year. It was rejected for going over the agreed limit of 0.5.
+- These results were seen before the rule was settled, so they are not an unbiased estimate.
+
+**What Sparkov cannot test:**
+
+- **Unusual channels.** It records a channel only for groceries, shopping and misc, and none of its purchases met the unusual channel limit. That limit, including the $439 gas case, is covered by unit tests only.
+- **Fuel apart from other transport**, which are one category there. All of it was judged as fuel.
+- **Missing merchant names, unknown channels and several cards per user.** It has none.
+- **Whether real fraud is caught.** Its fraud amounts are simulated. The rule is a safety net for cases the dataset does not contain.
 
 What it misses:
 
-- **Large purchases by users who already made one.** One big purchase, even an earlier fraud, raises the bar for good. Of made-up $3,000 purchases at new merchants, about half met the twice-the-largest condition; at $1,000 almost none did, because the typical simulated user's largest purchase is $1,795.
-- **Purchases with no merchant name**, since the merchant cannot be called new.
+- **Most purchases by users who already made a large one.** One big purchase in any category, even an earlier fraud, raises the bar for good, so the lower limits matter mainly to users whose largest purchase is small. Only a new merchant with an unusual channel escapes this.
 - **The first 60 days**, and the first day of any new card.
 
-A merchant whose name changes looks new, and a first purchase in a new category gets no special treatment: it is compared with the largest purchase in any category. First big travel bookings are the likeliest false alerts.
+A merchant whose name changes looks new. First big travel bookings are the likeliest false alerts.
 
 ### Skipped transactions
 

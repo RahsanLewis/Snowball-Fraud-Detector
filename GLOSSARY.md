@@ -28,7 +28,7 @@ The rule that stops an alert on a small purchase when the user has paid the same
 _Avoid_: Whitelist, trusted merchant
 
 **Large purchase rule**:
-The rule that raises an alert the model did not, on a purchase far larger than any the user made before, at a merchant they have never paid on any of their cards. It runs after the model and leaves the score alone.
+The rule that raises an alert the model did not, on a purchase that reaches the limit for its category, merchant and channel and is far larger than the user's earlier ones, on any of their cards. It runs after the model and leaves the score alone.
 _Avoid_: Outlier rule, amount limit
 
 **Reason**:

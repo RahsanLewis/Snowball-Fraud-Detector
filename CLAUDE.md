@@ -48,12 +48,14 @@ Known quirks:
   - It never applies without `merchant_name`. The timeline carries that name separately from `merchant`, which falls back to the raw description.
   - Cost on validation, on top of the no-history rule: 2 more frauds missed, 1 false alert removed; recall 66.3% to 66.1%, precision 89.4% to 89.5%. Without the $100 limit it misses 6. The limit was chosen after seeing validation, so do not treat these as unbiased.
   - Blind spots: fraud repeated at one merchant goes quiet from the fourth day, since alerted visits count, and so does a stolen card used at the user's usual merchants for usual amounts.
-- **Large purchase rule: alert when a purchase is far larger than any before it, at a new merchant,** even if the score is low. It needs $500 or more, at least 2x the user's largest purchase on an earlier day, a Plaid `merchant_name` never paid on an earlier day, and 60 days since the user's first purchase, all across every card in the request. It is `is_large_purchase` in `scoring.py`, applied last. `large_purchase_rule_applied` is set only when the rule, not the model, raised the alert. It never overrides `not_enough_history`.
-  - Why: the model learned Sparkov's fraud amounts, so amounts above them score low.
-  - **The benefit is unproven on Sparkov**, which has no such fraud. On validation: 0 more frauds caught, 7 more false alerts, precision 89.5% to 88.7%. In the year after the wait it adds 0.33 false alerts per user, about as many as the model alone.
-  - 60 days was the user's choice, on condition it added no more than 0.5 (30 days: 0.44, 90 days: 0.23). Limits compared with the typical purchase were rejected: 10x and 20x the median added 182 and 88 false alerts on validation.
-  - Its reasons are its own facts (`large_purchase_reasons`), never SHAP values, and say "on the cards we checked". `/explain` always uses the template for it, because the LLM prompts say a model flagged the purchase.
-  - Blind spots: one past large purchase raises the bar for good; no merchant name, no alert.
+- **Large purchase rule: alert when a purchase reaches its category's limit and is far larger than the user's earlier ones,** even if the score is low. The limits are in one table, `PURCHASE_LIMITS` in `scoring.py`: per category, for a merchant used before, a new merchant, and a new merchant with an unusual channel. It also needs at least 2x the user's largest earlier purchase in that category (skipped if there is none), at least 2x their largest in any category (skipped for a new merchant with an unusual channel), and 60 days since the user's first purchase, all across every card in the request. It is `judge_large_purchases` in `scoring.py`, applied last. `large_purchase_rule_applied` is set only when the rule, not the model, raised the alert. It never overrides `not_enough_history`.
+  - Only `TRANSPORTATION_GAS` gets the gas limits. Parking, tolls, transit, taxis and car repairs use the misc row, for limits and history. The adapter's `limit_category` and `channel` columns carry this; neither is a model input.
+  - No merchant name: not new, so the "used before" limit applies. Unknown channel: not unusual.
+  - Why: the model learned Sparkov's fraud amounts, so amounts above them score low, and it ignores odd combinations such as $439 of gas bought online.
+  - **The benefit is unproven on Sparkov.** On validation it catches 0 more frauds. Against no rule it adds 31 false alerts (precision 89.5% to 86.3%); against the flat $500 rule it replaced, 24. `scripts/measure_large_purchase_rule.py` reproduces this. No Sparkov purchase met an unusual channel limit, so that part rests on unit tests.
+  - In the year after the wait it adds 0.44 false alerts per user. The user's condition is no more than 0.5: without the any-category check it would be 1.12. The 60-day wait was also the user's choice.
+  - Its reasons are its own facts (`large_purchase_reasons`), never SHAP values, and say "on the cards we checked". They call a merchant new or a channel unusual only where the rule treated it so. `/explain` always uses the template for it, because the LLM prompts say a model flagged the purchase.
+  - Blind spot: one past large purchase raises the bar for good, except at a new merchant with an unusual channel.
 - **The scoring API is a FastAPI app built by `create_app`** in `api.py`, run with `uvicorn fraud_detector.api:create_app --factory`. `POST /score` returns each purchase's score, alert, `not_enough_history`, `habit_rule_applied` and `large_purchase_rule_applied` plus the skipped transactions with reasons; `GET /health` says whether the model is loaded. The model is loaded once at startup. `POST /explain` is described below.
 - **`/score` and `/explain` require the secret key in `FRAUD_API_KEY`, sent in the `X-API-Key` header.** The app refuses to start if the key is unset or still the `.env.example` placeholder, or if no model is saved. `.env` stays out of git.
 - **The API never logs or saves transaction data.** Validation errors say where the problem is without repeating the value sent, and a failure is logged by its exception type only. That includes alert text. `create_app` holds the `anthropic` logger at WARNING, because at debug level the SDK logs whole requests. `tests/test_api.py` checks this; keep it passing.
@@ -173,7 +175,7 @@ src/fraud_detector/
   plots.py         precision-recall, confusion matrix and gain charts
 notebooks/       01 exploration, 02 baseline model, 03 personal layer, 04 explanation layer
 models/          saved models (ignored, except base_personal_date_only)
-scripts/         download_data.py, train_model.py, check_demo_scores.py
+scripts/         download_data.py, train_model.py, check_demo_scores.py, measure_large_purchase_rule.py
 render.yaml      Render setup for the demo; installs requirements-demo.txt
 tests/           run with .venv/bin/python -m pytest
 ```

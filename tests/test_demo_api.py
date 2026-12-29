@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 QUIET = {"amount": 40, "category": "groceries", "channel": "in store", "used_before": True}
 FLAGGED = {"amount": 400, "category": "groceries", "channel": "in store", "used_before": False}
 LARGE = {"amount": 1000, "category": "groceries", "channel": "in store", "used_before": False}
+ONLINE_GAS = {"amount": 439, "category": "gas", "channel": "online", "used_before": False}
 HABIT = {"amount": 9, "category": "gas", "channel": "in store", "used_before": True}
 FROM_THE_SITE = {"Origin": DEMO_SITE}
 PREFLIGHT = FROM_THE_SITE | {"Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"}
@@ -89,10 +90,24 @@ def test_a_purchase_the_habit_rule_stopped_has_reasons_but_no_alert_text(client)
 def test_an_alert_the_large_purchase_rule_raised_says_so_and_keeps_its_low_score(client):
     body = client.post(SCORE_PATH, json=LARGE).json()
     assert body["alert"] and body["large_purchase_rule_applied"] and body["score"] < body["threshold"]
-    assert len(body["reasons"]) == 3 and "A rule about unusually large purchases" in body["reasons"][-1]
+    assert len(body["reasons"]) == 4 and "A rule about unusually large purchases" in body["reasons"][-1]
     assert all(reason in body["alert_text"] for reason in body["reasons"])
     at_a_usual_merchant = client.post(SCORE_PATH, json=LARGE | {"used_before": True}).json()
-    assert not at_a_usual_merchant["alert"] and not at_a_usual_merchant["large_purchase_rule_applied"]
+    assert at_a_usual_merchant["large_purchase_rule_applied"]
+    assert len(at_a_usual_merchant["reasons"]) == 3 and "merchant" not in at_a_usual_merchant["alert_text"]
+
+
+def test_439_dollars_of_online_gas_at_a_new_merchant_alerts(client):
+    body = client.post(SCORE_PATH, json=ONLINE_GAS).json()
+    assert body["alert"] and body["large_purchase_rule_applied"] and body["score"] < body["threshold"]
+    assert body["reasons"] == [
+        "The amount is 10.5 times your largest earlier fuel purchase on the cards we checked.",
+        "You have no earlier purchase under this merchant's name on the cards we checked.",
+        "The charge was made online, but fuel purchases are usually made in store.",
+        "The amount is at or above our $75 limit for fuel purchases like this one.",
+        "A rule about unusually large purchases flagged this charge. Its score alone did not.",
+    ]
+    assert body["alert_text"].startswith("A $439.00 gas and transport charge on Wednesday, July 1, 2026 was flagged")
 
 
 def test_no_choice_is_ever_called_fraud(client):
@@ -118,7 +133,7 @@ def checker():
 
 def test_the_examples_score_as_they_did_on_the_mac(checker, capsys):
     assert checker.main([]) == 0
-    assert "9 of 9 examples match" in capsys.readouterr().out
+    assert "10 of 10 examples match" in capsys.readouterr().out
 
 
 def test_the_check_fails_when_a_score_or_a_rule_differs(checker, tmp_path, monkeypatch, capsys):
@@ -129,7 +144,7 @@ def test_the_check_fails_when_a_score_or_a_rule_differs(checker, tmp_path, monke
     changed.write_text(json.dumps(examples))
     monkeypatch.setattr(checker, "EXAMPLES_FILE", changed)
     assert checker.main([]) == 1
-    assert "7 of 9 examples match" in capsys.readouterr().out
+    assert "8 of 10 examples match" in capsys.readouterr().out
 
 
 def test_the_examples_cover_a_quiet_purchase_an_alert_and_both_rules(checker):

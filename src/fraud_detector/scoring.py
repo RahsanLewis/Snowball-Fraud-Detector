@@ -34,10 +34,35 @@ HABIT_MIN_DAYS = 3  # earlier days with a similar purchase at the same merchant
 HABIT_AMOUNT_RANGE = 0.5  # similar: within this share of the purchase's amount, either way
 HABIT_MAX_AMOUNT = 100.0  # dollars; a larger purchase can always alert
 
-# The large purchase rule: alert on a purchase far above the user's largest, at a merchant new to them.
+# The large purchase rule: alert on a purchase at or above its limit and far above the user's earlier ones.
 LARGE_PURCHASE_MULTIPLE = 2.0  # at least this many times the user's largest earlier purchase
-LARGE_PURCHASE_MIN_AMOUNT = 500.0  # dollars
 LARGE_PURCHASE_MIN_DAYS = 60  # days since the user's first purchase; before that "largest" means little
+
+
+@dataclass(frozen=True)
+class PurchaseLimits:
+    """The smallest amounts, in dollars, the large purchase rule acts on in one category."""
+
+    used_before: float  # the user paid this merchant before, or Plaid did not name it
+    new_merchant: float
+    new_merchant_unusual_channel: float | None = None  # None: the channel plays no part
+    usual_channel: str | None = None  # how these purchases are normally made
+
+
+# Keyed by the timeline's ``limit_category``. The only place the limits are set.
+PURCHASE_LIMITS = {
+    "gas_transport": PurchaseLimits(200, 150, 75, "in store"),  # fuel only: see plaid.limit_category
+    "grocery": PurchaseLimits(500, 300, 200, "in store"),
+    "food_dining": PurchaseLimits(400, 250, 150, "in store"),
+    "personal_care": PurchaseLimits(400, 250, 150, "in store"),
+    "health_fitness": PurchaseLimits(600, 400, 250, "in store"),
+    "entertainment": PurchaseLimits(500, 300),
+    "kids_pets": PurchaseLimits(500, 300),
+    "misc": PurchaseLimits(750, 400),
+    "shopping": PurchaseLimits(1000, 500),
+    "home": PurchaseLimits(1500, 800),
+    "travel": PurchaseLimits(2000, 1000, 800, "online"),
+}
 
 
 @dataclass(frozen=True)
@@ -125,27 +150,58 @@ def matches_habit(timeline: pd.DataFrame, candidates: np.ndarray) -> np.ndarray:
     return matches
 
 
-def largest_earlier_purchase(timeline: pd.DataFrame) -> pd.Series:
-    """The user's largest purchase on an earlier day, on any of their cards. Missing on their first day.
+def largest_earlier_purchase(timeline: pd.DataFrame, same_category: bool = False) -> pd.Series:
+    """The user's largest purchase on an earlier day, on any of their cards. Missing when there is none.
 
-    ``timeline`` holds one user's purchases on all their cards, sorted by time.
+    With ``same_category`` only purchases sharing the row's ``limit_category`` count. ``timeline``
+    holds one user's purchases on all their cards, sorted by time.
     """
-    day = timeline[TIME_COLUMN].dt.floor("D")
-    return day.map(timeline["amt"].groupby(day).max().cummax().shift())
+    day = timeline[TIME_COLUMN].dt.floor("D").rename("day")
+    group = timeline["limit_category"] if same_category else pd.Series("any", index=timeline.index)
+    group = group.rename("group")
+    largest = timeline["amt"].groupby([group, day]).max().groupby(level="group").transform(
+        lambda by_day: by_day.cummax().shift())
+    keys = pd.MultiIndex.from_arrays([group, day])
+    return pd.Series(largest.reindex(keys).to_numpy(dtype=float), index=timeline.index)
 
 
-def is_large_purchase(timeline: pd.DataFrame) -> np.ndarray:
-    """Which purchases are far larger than any the user made before, at a merchant they never paid (yes/no per row).
+def judge_large_purchases(timeline: pd.DataFrame) -> pd.DataFrame:
+    """Which purchases the large purchase rule acts on, and the facts it judged each by.
 
     ``timeline`` holds one user's purchases on all their cards, sorted by time. Only earlier days count
-    as before. Without a ``merchant_name`` there is no telling whether the merchant is new, so nothing
-    matches. The category plays no part.
+    as before. A purchase is ``large`` when all of these hold:
+
+    - it is at or above its ``limit`` in PURCHASE_LIMITS,
+    - it is at least LARGE_PURCHASE_MULTIPLE times ``largest_in_category``, if there is one,
+    - it is at least that many times the user's largest purchase in any category, unless the merchant
+      is new and the channel unusual,
+    - the user's first purchase was at least LARGE_PURCHASE_MIN_DAYS before.
+
+    Without a ``merchant_name`` the merchant is not treated as new, and without a ``channel`` the
+    channel is not treated as unusual. ``unusual_channel`` is true only where it lowered the limit.
     """
     day, name, amount = timeline[TIME_COLUMN].dt.floor("D"), timeline["merchant_name"], timeline["amt"]
-    new_merchant = name.notna() & (day.groupby(name).transform("min") == day)
-    enough_days = day - day.min() >= pd.Timedelta(days=LARGE_PURCHASE_MIN_DAYS)
-    far_larger = amount >= LARGE_PURCHASE_MULTIPLE * largest_earlier_purchase(timeline)
-    return (new_merchant & enough_days & far_larger & (amount >= LARGE_PURCHASE_MIN_AMOUNT)).to_numpy()
+    limits = [PURCHASE_LIMITS[category] for category in timeline["limit_category"]]
+    new_merchant = (name.notna() & (day.groupby(name).transform("min") == day)).to_numpy(dtype=bool)
+    unusual = new_merchant & np.array(
+        [row.new_merchant_unusual_channel is not None and pd.notna(channel) and channel != row.usual_channel
+         for row, channel in zip(limits, timeline["channel"])], dtype=bool)
+    limit = np.array(
+        [row.new_merchant_unusual_channel if odd else row.new_merchant if new else row.used_before
+         for row, new, odd in zip(limits, new_merchant, unusual)], dtype=float)
+    in_category = largest_earlier_purchase(timeline, same_category=True)
+    overall = largest_earlier_purchase(timeline)
+    large = (
+        (amount >= limit)
+        & (in_category.isna() | (amount >= LARGE_PURCHASE_MULTIPLE * in_category))
+        & (unusual | (amount >= LARGE_PURCHASE_MULTIPLE * overall))
+        & (day - day.min() >= pd.Timedelta(days=LARGE_PURCHASE_MIN_DAYS))
+    )
+    return pd.DataFrame({
+        "large": large, "amount": amount, "limit_category": timeline["limit_category"], "limit": limit,
+        "largest_in_category": in_category, "new_merchant": new_merchant, "unusual_channel": unusual,
+        "channel": timeline["channel"],
+    }, index=timeline.index)
 
 
 def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedModel) -> pd.DataFrame:
@@ -159,9 +215,9 @@ def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedMod
     any of their cards (see ``matches_habit``). ``habit_rule_applied`` is true only where it stopped
     an alert; the score is unchanged.
 
-    Last, the large purchase rule raises an alert on a purchase the model did not flag when it is far
-    larger than anything the user bought before and the merchant is new to them (see
-    ``is_large_purchase``). ``large_purchase_rule_applied`` is true only where it raised the alert, so
+    Last, the large purchase rule raises an alert on a purchase the model did not flag when it reaches
+    the limit for its category and is far larger than the user's earlier ones (see
+    ``judge_large_purchases``). ``large_purchase_rule_applied`` is true only where it raised the alert, so
     an alert can have a score below the threshold. It never overrides ``not_enough_history``.
 
     Transactions the adapter skips get no row. Rows are oldest first.
@@ -173,7 +229,8 @@ def score_plaid_transactions(transactions: list[dict[str, Any]], saved: SavedMod
     timeline = adapt_transactions(transactions).timeline
     scored = score_timeline(timeline, saved)
     stopped = matches_habit(timeline, scored["alert"].to_numpy())
-    # A habit needs earlier visits and a large purchase none, so the two rules never meet.
-    raised = is_large_purchase(timeline) & ~scored["alert"].to_numpy() & ~scored["not_enough_history"].to_numpy()
+    # Every limit at a merchant used before is above HABIT_MAX_AMOUNT, so the two rules never meet.
+    large = judge_large_purchases(timeline)["large"].to_numpy()
+    raised = large & ~scored["alert"].to_numpy() & ~scored["not_enough_history"].to_numpy()
     return scored.assign(alert=(scored["alert"] & ~stopped) | raised, habit_rule_applied=stopped,
                          large_purchase_rule_applied=raised)
