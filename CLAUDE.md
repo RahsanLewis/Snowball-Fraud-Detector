@@ -1,4 +1,4 @@
-# Fraud Detector
+# Machine Learning Fraud Detector
 
 ## Goal
 

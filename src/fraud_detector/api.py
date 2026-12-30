@@ -185,7 +185,7 @@ def create_app(model_dir: Path = DATE_ONLY_MODEL_DIR, llm_client: anthropic.Anth
         app.state.saved_model = load_model(model_dir)  # once; FileNotFoundError says how to make one
         yield
 
-    app = FastAPI(title="Fraud Detector", lifespan=lifespan)
+    app = FastAPI(title="Machine Learning Fraud Detector", lifespan=lifespan)
     key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
     def require_key(sent: str | None = Depends(key_header)) -> None:

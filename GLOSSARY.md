@@ -1,4 +1,4 @@
-# Fraud Detector
+# Machine Learning Fraud Detector
 
 Flags suspicious transactions for Snowball users and explains why each one was flagged.
 
