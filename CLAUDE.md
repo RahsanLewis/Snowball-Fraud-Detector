@@ -1,4 +1,4 @@
-# Snowball Fraud Detector
+# Fraud Detector
 
 ## Goal
 

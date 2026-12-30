@@ -1,4 +1,4 @@
-# Snowball Fraud Detector
+# Fraud Detector
 
 Flags suspicious card purchases for users of [Snowball](https://github.com/RahsanLewis/Snowball-Debt-Payoff), a debt payoff app, and explains each alert in plain language.
 

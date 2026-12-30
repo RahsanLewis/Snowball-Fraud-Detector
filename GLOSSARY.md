@@ -1,4 +1,4 @@
-# Snowball Fraud Detector
+# Fraud Detector
 
 Flags suspicious transactions for Snowball users and explains why each one was flagged.
 
